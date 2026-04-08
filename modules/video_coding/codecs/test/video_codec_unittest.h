@@ -40,26 +40,27 @@ class VideoCodecUnitTest : public ::testing::Test {
  public:
   VideoCodecUnitTest()
       : field_trials_(CreateTestFieldTrials()),
-        env_(CreateEnvironment(&field_trials_)),
+        env_(CreateEnvironment(field_trials_.CreateCopy())),
         encode_complete_callback_(this),
         decode_complete_callback_(this),
         wait_for_encoded_frames_threshold_(1),
         last_input_frame_timestamp_(0) {}
 
  protected:
-  class FakeEncodeCompleteCallback : public webrtc::EncodedImageCallback {
+  class FakeEncodeCompleteCallback : public EncodedImageCallback {
    public:
     explicit FakeEncodeCompleteCallback(VideoCodecUnitTest* test)
         : test_(test) {}
 
-    Result OnEncodedImage(const EncodedImage& frame,
-                          const CodecSpecificInfo* codec_specific_info);
+    Result OnEncodedImage(
+        const EncodedImage& frame,
+        const CodecSpecificInfo* codec_specific_info) override;
 
    private:
     VideoCodecUnitTest* const test_;
   };
 
-  class FakeDecodeCompleteCallback : public webrtc::DecodedImageCallback {
+  class FakeDecodeCompleteCallback : public DecodedImageCallback {
    public:
     explicit FakeDecodeCompleteCallback(VideoCodecUnitTest* test)
         : test_(test) {}
@@ -109,7 +110,7 @@ class VideoCodecUnitTest : public ::testing::Test {
   size_t GetNumEncodedFrames();
 
   FieldTrials field_trials_;
-  const Environment env_;
+  Environment env_;
   VideoCodec codec_settings_;
 
   std::unique_ptr<VideoEncoder> encoder_;

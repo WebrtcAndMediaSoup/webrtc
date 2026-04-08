@@ -10,10 +10,9 @@
 
 #include "modules/audio_coding/neteq/audio_vector.h"
 
-#include <stdlib.h>
-
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 
 #include "api/audio/audio_view.h"
 #include "rtc_base/numerics/safe_conversions.h"
@@ -23,7 +22,7 @@ namespace webrtc {
 
 class AudioVectorTest : public ::testing::Test {
  protected:
-  virtual void SetUp() {
+  void SetUp() override {
     // Populate test array.
     for (size_t i = 0; i < array_length(); ++i) {
       array_[i] = checked_cast<int16_t>(i);

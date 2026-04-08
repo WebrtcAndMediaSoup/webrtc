@@ -24,11 +24,11 @@
 
 namespace webrtc {
 namespace {
-static const int kFramerate = 30;
-static const int kLowQp = 15;
-static const int kHighQp = 40;
-static const int kMinFramesNeededToScale = 60;  // From quality_scaler.cc.
-static constexpr TimeDelta kDefaultTimeout = TimeDelta::Millis(150);
+constexpr int kFramerate = 30;
+constexpr int kLowQp = 15;
+constexpr int kHighQp = 40;
+constexpr int kMinFramesNeededToScale = 60;  // From quality_scaler.cc.
+constexpr TimeDelta kDefaultTimeout = TimeDelta::Millis(150);
 }  // namespace
 
 class FakeQpUsageHandler : public QualityScalerQpUsageHandlerInterface {

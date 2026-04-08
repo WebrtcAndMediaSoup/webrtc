@@ -100,7 +100,7 @@ class TestContributingBitrateObserver : public TestBitrateObserver {
 };
 
 constexpr int64_t kDefaultProbingIntervalMs = 3000;
-const double kDefaultBitratePriority = 1.0;
+constexpr double kDefaultBitratePriority = 1.0;
 
 TargetTransferRate CreateTargetRateMessage(uint32_t target_bitrate_bps,
                                            uint8_t fraction_loss,
@@ -111,7 +111,6 @@ TargetTransferRate CreateTargetRateMessage(uint32_t target_bitrate_bps,
   // messages in the test.
   msg.at_time = Timestamp::Seconds(10000);
   msg.target_rate = DataRate::BitsPerSec(target_bitrate_bps);
-  msg.stable_target_rate = msg.target_rate;
   msg.network_estimate.bandwidth = msg.target_rate;
   msg.network_estimate.loss_rate_ratio = fraction_loss / 255.0;
   msg.network_estimate.round_trip_time = TimeDelta::Millis(rtt_ms);
@@ -127,7 +126,7 @@ class BitrateAllocatorTest : public ::testing::Test {
     allocator_->OnNetworkEstimateChanged(
         CreateTargetRateMessage(300000u, 0, 0, kDefaultProbingIntervalMs));
   }
-  ~BitrateAllocatorTest() {}
+  ~BitrateAllocatorTest() override {}
   void AddObserver(
       BitrateAllocatorObserver* observer,
       uint32_t min_bitrate_bps,
@@ -136,10 +135,14 @@ class BitrateAllocatorTest : public ::testing::Test {
       bool enforce_min_bitrate,
       double bitrate_priority,
       std::optional<TrackRateElasticity> rate_elasticity = std::nullopt) {
-    allocator_->AddObserver(
-        observer, {min_bitrate_bps, max_bitrate_bps, pad_up_bitrate_bps,
-                   /* priority_bitrate */ 0, enforce_min_bitrate,
-                   bitrate_priority, rate_elasticity});
+    allocator_->AddObserver(observer,
+                            {.min_bitrate_bps = min_bitrate_bps,
+                             .max_bitrate_bps = max_bitrate_bps,
+                             .pad_up_bitrate_bps = pad_up_bitrate_bps,
+                             .priority_bitrate_bps = 0,
+                             .enforce_min_bitrate = enforce_min_bitrate,
+                             .bitrate_priority = bitrate_priority,
+                             .rate_elasticity = rate_elasticity});
   }
   MediaStreamAllocationConfig DefaultConfig() const {
     MediaStreamAllocationConfig default_config;
@@ -327,7 +330,7 @@ class BitrateAllocatorTestNoEnforceMin : public ::testing::Test {
     allocator_->OnNetworkEstimateChanged(
         CreateTargetRateMessage(300000u, 0, 0, kDefaultProbingIntervalMs));
   }
-  ~BitrateAllocatorTestNoEnforceMin() {}
+  ~BitrateAllocatorTestNoEnforceMin() override {}
   void AddObserver(BitrateAllocatorObserver* observer,
                    uint32_t min_bitrate_bps,
                    uint32_t max_bitrate_bps,
@@ -335,9 +338,13 @@ class BitrateAllocatorTestNoEnforceMin : public ::testing::Test {
                    bool enforce_min_bitrate,
                    absl::string_view /* track_id */,
                    double bitrate_priority) {
-    allocator_->AddObserver(
-        observer, {min_bitrate_bps, max_bitrate_bps, pad_up_bitrate_bps, 0,
-                   enforce_min_bitrate, bitrate_priority});
+    allocator_->AddObserver(observer,
+                            {.min_bitrate_bps = min_bitrate_bps,
+                             .max_bitrate_bps = max_bitrate_bps,
+                             .pad_up_bitrate_bps = pad_up_bitrate_bps,
+                             .priority_bitrate_bps = 0,
+                             .enforce_min_bitrate = enforce_min_bitrate,
+                             .bitrate_priority = bitrate_priority});
   }
   NiceMock<MockLimitObserver> limit_observer_;
   std::unique_ptr<BitrateAllocator> allocator_;

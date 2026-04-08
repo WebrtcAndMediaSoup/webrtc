@@ -59,6 +59,13 @@ PacketBuffer::~PacketBuffer() {
   buffer_.clear();
 }
 
+void PacketBuffer::SetMaxNumberOfPackets(size_t max_number_of_packets) {
+  max_number_of_packets_ = max_number_of_packets;
+  while (buffer_.size() > max_number_of_packets_) {
+    DiscardNextPacket();
+  }
+}
+
 // Flush the buffer. All packets in the buffer will be destroyed.
 void PacketBuffer::Flush() {
   for (auto& p : buffer_) {
@@ -232,7 +239,7 @@ size_t PacketBuffer::NumSamplesInBuffer(size_t last_decoded_length) const {
 size_t PacketBuffer::GetSpanSamples(size_t last_decoded_length,
                                     size_t sample_rate,
                                     bool count_waiting_time) const {
-  if (buffer_.size() == 0) {
+  if (buffer_.empty()) {
     return 0;
   }
 

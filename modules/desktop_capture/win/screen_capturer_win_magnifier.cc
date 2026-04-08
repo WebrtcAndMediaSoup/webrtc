@@ -91,7 +91,7 @@ void ScreenCapturerWinMagnifier::CaptureFrame() {
     return;
   }
 
-  int64_t capture_start_time_nanos = webrtc::TimeNanos();
+  int64_t capture_start_time_nanos = TimeNanos();
 
   // Switch to the desktop receiving user input if different from the current
   // one.
@@ -125,8 +125,8 @@ void ScreenCapturerWinMagnifier::CaptureFrame() {
   frame->mutable_updated_region()->SetRect(
       DesktopRect::MakeSize(frame->size()));
 
-  int capture_time_ms = (webrtc::TimeNanos() - capture_start_time_nanos) /
-                        webrtc::kNumNanosecsPerMillisec;
+  int capture_time_ms =
+      (TimeNanos() - capture_start_time_nanos) / kNumNanosecsPerMillisec;
   RTC_HISTOGRAM_COUNTS_1000(
       "WebRTC.DesktopCapture.Win.MagnifierCapturerFrameTime", capture_time_ms);
   frame->set_capture_time_ms(capture_time_ms);
@@ -135,7 +135,7 @@ void ScreenCapturerWinMagnifier::CaptureFrame() {
 }
 
 bool ScreenCapturerWinMagnifier::GetSourceList(SourceList* sources) {
-  return webrtc::GetScreenList(sources);
+  return GetScreenList(sources);
 }
 
 bool ScreenCapturerWinMagnifier::SelectSource(SourceId id) {
@@ -346,7 +346,8 @@ void ScreenCapturerWinMagnifier::OnCaptured(void* data,
   DesktopFrame* current_frame = queue_.current_frame();
 
   // Verify the format.
-  // TODO(jiayl): support capturing sources with pixel formats other than RGBA.
+  // TODO(bugs.webrtc.org/436974448): support capturing sources with pixel
+  // formats other than RGBA.
   int captured_bytes_per_pixel = header.cbSize / header.width / header.height;
   if (header.format != GUID_WICPixelFormat32bppRGBA ||
       header.width != static_cast<UINT>(current_frame->size().width()) ||
@@ -388,9 +389,10 @@ void ScreenCapturerWinMagnifier::CreateCurrentFrameIfNecessary(
   if (!queue_.current_frame() || !queue_.current_frame()->size().equals(size)) {
     std::unique_ptr<DesktopFrame> frame =
         shared_memory_factory_
-            ? SharedMemoryDesktopFrame::Create(size,
+            ? SharedMemoryDesktopFrame::Create(size, FOURCC_ARGB,
                                                shared_memory_factory_.get())
-            : std::unique_ptr<DesktopFrame>(new BasicDesktopFrame(size));
+            : std::unique_ptr<DesktopFrame>(
+                  new BasicDesktopFrame(size, FOURCC_ARGB));
     queue_.ReplaceCurrentFrame(SharedDesktopFrame::Wrap(std::move(frame)));
   }
 }

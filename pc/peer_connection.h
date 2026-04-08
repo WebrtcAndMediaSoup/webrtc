@@ -19,8 +19,10 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "absl/functional/any_invocable.h"
 #include "absl/strings/string_view.h"
 #include "api/adaptation/resource.h"
 #include "api/async_dns_resolver.h"
@@ -34,6 +36,7 @@
 #include "api/field_trials_view.h"
 #include "api/ice_transport_interface.h"
 #include "api/jsep.h"
+#include "api/local_network_access_permission.h"
 #include "api/media_stream_interface.h"
 #include "api/media_types.h"
 #include "api/peer_connection_interface.h"
@@ -43,6 +46,7 @@
 #include "api/rtp_receiver_interface.h"
 #include "api/rtp_sender_interface.h"
 #include "api/rtp_transceiver_interface.h"
+#include "api/rtp_transport_factory.h"
 #include "api/scoped_refptr.h"
 #include "api/sctp_transport_interface.h"
 #include "api/sequence_checker.h"
@@ -54,15 +58,16 @@
 #include "api/transport/bitrate_settings.h"
 #include "api/transport/data_channel_transport_interface.h"
 #include "api/transport/enums.h"
-#include "api/transport/network_control.h"
 #include "api/turn_customizer.h"
 #include "call/call.h"
+#include "call/payload_type.h"
 #include "call/payload_type_picker.h"
+#include "media/base/media_engine.h"
 #include "modules/rtp_rtcp/source/rtp_packet_received.h"
 #include "p2p/base/ice_transport_internal.h"
 #include "p2p/base/port.h"
 #include "p2p/base/port_allocator.h"
-#include "p2p/base/transport_description.h"
+#include "p2p/dtls/dtls_transport_factory.h"
 #include "pc/channel_interface.h"
 #include "pc/codec_vendor.h"
 #include "pc/connection_context.h"
@@ -78,15 +83,17 @@
 #include "pc/rtp_transmission_manager.h"
 #include "pc/rtp_transport_internal.h"
 #include "pc/sdp_offer_answer.h"
+#include "pc/sdp_state_provider.h"
 #include "pc/session_description.h"
 #include "pc/transceiver_list.h"
 #include "pc/transport_stats.h"
 #include "pc/usage_pattern.h"
-#include "rtc_base/checks.h"
+#include "rtc_base/containers/flat_map.h"
 #include "rtc_base/copy_on_write_buffer.h"
 #include "rtc_base/rtc_certificate.h"
 #include "rtc_base/ssl_certificate.h"
 #include "rtc_base/ssl_stream_adapter.h"
+#include "rtc_base/system/plan_b_only.h"
 #include "rtc_base/thread.h"
 #include "rtc_base/thread_annotations.h"
 #include "rtc_base/weak_ptr.h"
@@ -126,10 +133,11 @@ class PeerConnection : public PeerConnectionInternal,
       const ServerAddresses& stun_servers,
       const std::vector<RelayServerConfig>& turn_servers);
 
-  scoped_refptr<StreamCollectionInterface> local_streams() override;
-  scoped_refptr<StreamCollectionInterface> remote_streams() override;
-  bool AddStream(MediaStreamInterface* local_stream) override;
-  void RemoveStream(MediaStreamInterface* local_stream) override;
+  PLAN_B_ONLY scoped_refptr<StreamCollectionInterface> local_streams() override;
+  PLAN_B_ONLY scoped_refptr<StreamCollectionInterface> remote_streams()
+      override;
+  PLAN_B_ONLY bool AddStream(MediaStreamInterface* local_stream) override;
+  PLAN_B_ONLY void RemoveStream(MediaStreamInterface* local_stream) override;
 
   RTCErrorOr<scoped_refptr<RtpSenderInterface>> AddTrack(
       scoped_refptr<MediaStreamTrackInterface> track,
@@ -156,7 +164,7 @@ class PeerConnection : public PeerConnectionInternal,
       webrtc::MediaType media_type,
       const RtpTransceiverInit& init) override;
 
-  scoped_refptr<RtpSenderInterface> CreateSender(
+  PLAN_B_ONLY scoped_refptr<RtpSenderInterface> CreateSender(
       const std::string& kind,
       const std::string& stream_id) override;
 
@@ -170,9 +178,9 @@ class PeerConnection : public PeerConnectionInternal,
       const std::string& label,
       const DataChannelInit* config) override;
   // WARNING: LEGACY. See peerconnectioninterface.h
-  bool GetStats(StatsObserver* observer,
-                MediaStreamTrackInterface* track,
-                StatsOutputLevel level) override;
+  [[deprecated]] bool GetStats(StatsObserver* observer,
+                               MediaStreamTrackInterface* track,
+                               StatsOutputLevel level) override;
   // Spec-complaint GetStats(). See peerconnectioninterface.h
   void GetStats(RTCStatsCollectorCallback* callback) override;
   void GetStats(scoped_refptr<RtpSenderInterface> selector,
@@ -234,7 +242,7 @@ class PeerConnection : public PeerConnectionInternal,
   bool AddIceCandidate(const IceCandidate* candidate) override;
   void AddIceCandidate(std::unique_ptr<IceCandidate> candidate,
                        std::function<void(RTCError)> callback) override;
-  bool RemoveIceCandidates(const std::vector<Candidate>& candidates) override;
+  bool RemoveIceCandidate(const IceCandidate* candidate) override;
 
   RTCError SetBitrate(const BitrateSettings& bitrate) override;
   void ReconfigureBandwidthEstimation(
@@ -245,8 +253,6 @@ class PeerConnection : public PeerConnectionInternal,
 
   scoped_refptr<DtlsTransportInterface> LookupDtlsTransportByMid(
       const std::string& mid) override;
-  scoped_refptr<DtlsTransport> LookupDtlsTransportByMidInternal(
-      const std::string& mid);
 
   scoped_refptr<SctpTransportInterface> GetSctpTransport() const override;
 
@@ -274,6 +280,11 @@ class PeerConnection : public PeerConnectionInternal,
   bool initial_offerer() const override {
     RTC_DCHECK_RUN_ON(signaling_thread());
     return sdp_handler_->initial_offerer();
+  }
+
+  PayloadTypeSuggester* pt_suggester() const {
+    RTC_DCHECK_RUN_ON(signaling_thread());
+    return sdp_handler_->pt_suggester();
   }
 
   std::vector<scoped_refptr<RtpTransceiverProxyWithInternal<RtpTransceiver>>>
@@ -307,8 +318,15 @@ class PeerConnection : public PeerConnectionInternal,
 
   // Functions needed by DataChannelController
   void NoteDataAddedEvent() override { NoteUsageEvent(UsageEvent::DATA_ADDED); }
-  // Returns the observer. Will crash on CHECK if the observer is removed.
-  PeerConnectionObserver* Observer() const override;
+
+  void RunWithObserver(
+      absl::AnyInvocable<void(webrtc::PeerConnectionObserver*) &&>) override
+      RTC_RUN_ON(signaling_thread());
+
+  void RunWithMaybeNullObserver(
+      absl::AnyInvocable<void(webrtc::PeerConnectionObserver*) &&>) const
+      RTC_RUN_ON(signaling_thread());
+
   bool IsClosed() const override {
     RTC_DCHECK_RUN_ON(signaling_thread());
     return !sdp_handler_ ||
@@ -393,7 +411,7 @@ class PeerConnection : public PeerConnectionInternal,
     return is_unified_plan_;
   }
   bool ValidateBundleSettings(const SessionDescription* desc,
-                              const std::map<std::string, const ContentGroup*>&
+                              const flat_map<std::string, const ContentGroup*>&
                                   bundle_groups_by_mid) override;
 
   bool CreateDataChannelTransport(absl::string_view mid) override;
@@ -403,9 +421,8 @@ class PeerConnection : public PeerConnectionInternal,
   // `sctp_mid()` if set. Called as part of setting the local description.
   RTCError StartSctpTransport(const SctpOptions& options) override;
 
-  // Returns the CryptoOptions for this PeerConnection. This will always
-  // return the RTCConfiguration.crypto_options if set and will only default
-  // back to the PeerConnectionFactory settings if nothing was set.
+  // Returns the CryptoOptions set as RTCConfiguration.crypto_options for this
+  // PeerConnection.
   CryptoOptions GetCryptoOptions() override;
 
   // Internal implementation for AddTransceiver family of methods. If
@@ -425,28 +442,17 @@ class PeerConnection : public PeerConnectionInternal,
   void TeardownDataChannelTransport_n(RTCError error)
       RTC_RUN_ON(network_thread());
 
+  const Environment& env() const override { return env_; }
   const FieldTrialsView& trials() const override { return env_.field_trials(); }
 
   bool ConfiguredForMedia() const;
 
   // Functions made public for testing.
-  void ReturnHistogramVeryQuicklyForTesting() {
-    RTC_DCHECK_RUN_ON(signaling_thread());
-    return_histogram_very_quickly_ = true;
-  }
+
   void RequestUsagePatternReportForTesting();
   int FeedbackAccordingToRfc8888CountForTesting() const;
   int FeedbackAccordingToTransportCcCountForTesting() const;
 
-  NetworkControllerInterface* GetNetworkController() override {
-    if (!worker_thread()->IsCurrent()) {
-      return worker_thread()->BlockingCall(
-          [this]() { return GetNetworkController(); });
-    }
-    RTC_DCHECK_RUN_ON(worker_thread());
-    RTC_DCHECK(call_);
-    return call_->GetTransportControllerSend()->GetNetworkController();
-  }
   PayloadTypePicker& payload_type_picker() override {
     return payload_type_picker_;
   }
@@ -483,7 +489,10 @@ class PeerConnection : public PeerConnectionInternal,
   JsepTransportController* InitializeNetworkThread(
       const ServerAddresses& stun_servers,
       const std::vector<RelayServerConfig>& turn_servers);
+  void CloseOnNetworkThread(
+      std::vector<absl::AnyInvocable<void() &&>>& network_tasks);
   JsepTransportController* InitializeTransportController_n(
+      std::unique_ptr<JsepTransportController> controller,
       const RTCConfiguration& configuration) RTC_RUN_ON(network_thread());
 
   scoped_refptr<RtpTransceiverProxyWithInternal<RtpTransceiver>>
@@ -511,13 +520,17 @@ class PeerConnection : public PeerConnectionInternal,
                            const std::string& error_text)
       RTC_RUN_ON(signaling_thread());
   // Some local ICE candidates have been removed.
-  void OnIceCandidatesRemoved(const std::vector<Candidate>& candidates)
+  void OnIceCandidatesRemoved(absl::string_view mid,
+                              const std::vector<Candidate>& candidates)
       RTC_RUN_ON(signaling_thread());
 
   void OnSelectedCandidatePairChanged(const CandidatePairChangeEvent& event)
       RTC_RUN_ON(signaling_thread());
 
-  void OnNegotiationNeeded();
+  const JsepTransportController* transport_controller_s() const
+      RTC_RUN_ON(signaling_thread()) {
+    return transport_controller_copy_;
+  }
 
   // Called when first configuring the port allocator.
   struct InitializePortAllocatorResult {
@@ -548,16 +561,10 @@ class PeerConnection : public PeerConnectionInternal,
   // This function should only be called from the worker thread.
   void StopRtcEventLog_w();
 
-  // Returns true and the TransportInfo of the given `content_name`
-  // from `description`. Returns false if it's not available.
-  static bool GetTransportDescription(const SessionDescription* description,
-                                      const std::string& content_name,
-                                      TransportDescription* info);
-
   // Returns the media index for a local ice candidate given the content name.
   // Returns false if the local session description does not have a media
   // content called  `content_name`.
-  bool GetLocalCandidateMediaIndex(const std::string& content_name,
+  bool GetLocalCandidateMediaIndex(absl::string_view content_name,
                                    int* sdp_mline_index)
       RTC_RUN_ON(signaling_thread());
 
@@ -567,11 +574,12 @@ class PeerConnection : public PeerConnectionInternal,
   void OnTransportControllerGatheringState(::webrtc::IceGatheringState state)
       RTC_RUN_ON(signaling_thread());
   void OnTransportControllerCandidatesGathered(
-      const std::string& transport_name,
+      absl::string_view transport_name,
       const std::vector<Candidate>& candidates) RTC_RUN_ON(signaling_thread());
   void OnTransportControllerCandidateError(const IceCandidateErrorEvent& event)
       RTC_RUN_ON(signaling_thread());
   void OnTransportControllerCandidatesRemoved(
+      absl::string_view mid,
       const std::vector<Candidate>& candidates) RTC_RUN_ON(signaling_thread());
   void OnTransportControllerCandidateChanged(
       const CandidatePairChangeEvent& event) RTC_RUN_ON(signaling_thread());
@@ -579,7 +587,8 @@ class PeerConnection : public PeerConnectionInternal,
 
   // Invoked when TransportController connection completion is signaled.
   // Reports stats for all transports in use.
-  void ReportTransportStats(std::vector<RtpTransceiverProxyRefPtr> transceivers)
+  void ReportTransportStats(
+      std::vector<std::pair<std::string, MediaType>> transceiver_info)
       RTC_RUN_ON(network_thread());
 
   // Gather the usage of IPv4/IPv6 as best connection.
@@ -603,21 +612,29 @@ class PeerConnection : public PeerConnectionInternal,
   // changed (as a result of BUNDLE negotiation, or m= sections being
   // rejected).
   bool OnTransportChanged(
-      const std::string& mid,
+      absl::string_view mid,
       RtpTransportInternal* rtp_transport,
       scoped_refptr<DtlsTransport> dtls_transport,
       DataChannelTransportInterface* data_channel_transport) override;
 
   void SetSctpTransportName(std::string sctp_transport_name);
 
-  std::function<void(const webrtc::CopyOnWriteBuffer& packet,
-                     int64_t packet_time_us)>
+  MediaEngineInterface* media_engine() const RTC_RUN_ON(worker_thread());
+
+  absl::AnyInvocable<void(const CopyOnWriteBuffer& packet,
+                          int64_t packet_time_us) const>
   InitializeRtcpCallback();
 
-  std::function<void(const RtpPacketReceived& parsed_packet)>
+  absl::AnyInvocable<void(const RtpPacketReceived& parsed_packet) const>
   InitializeUnDemuxablePacketHandler();
 
-  bool CanAttemptDtlsStunPiggybacking(const RTCConfiguration& configuration);
+  bool CanAttemptDtlsStunPiggybacking();
+
+  // Runs a task on the signaling thread. If the current thread is the signaling
+  // thread, the task will run immediately. Otherwise it will be posted to the
+  // signaling thread and run asynchronously behind the
+  // `signaling_thread_safety_` flag.
+  void RunOnSignalingThread(absl::AnyInvocable<void() &&> task);
 
   const Environment env_;
   const scoped_refptr<ConnectionContext> context_;
@@ -627,8 +644,7 @@ class PeerConnection : public PeerConnectionInternal,
 
   const bool is_unified_plan_;
   const bool dtls_enabled_;
-  bool return_histogram_very_quickly_ RTC_GUARDED_BY(signaling_thread()) =
-      false;
+
   // Did the connectionState ever change to `connected`?
   // Used to gather metrics only the first such state change.
   bool was_ever_connected_ RTC_GUARDED_BY(signaling_thread()) = false;
@@ -650,18 +666,25 @@ class PeerConnection : public PeerConnectionInternal,
   std::unique_ptr<PortAllocator>
       port_allocator_;  // TODO(bugs.webrtc.org/9987): Accessed on both
                         // signaling and network thread.
+  std::unique_ptr<LocalNetworkAccessPermissionFactoryInterface>
+      lna_permission_factory_;
+
   const std::unique_ptr<IceTransportFactory>
       ice_transport_factory_;  // TODO(bugs.webrtc.org/9987): Accessed on the
                                // signaling thread but the underlying raw
                                // pointer is given to
                                // `jsep_transport_controller_` and used on the
                                // network thread.
+  const std::unique_ptr<DtlsTransportFactory> dtls_transport_factory_;
+  const std::unique_ptr<RtpTransportFactory> rtp_transport_factory_;
   const std::unique_ptr<SSLCertificateVerifier> tls_cert_verifier_
       RTC_GUARDED_BY(network_thread());
 
   // The unique_ptr belongs to the worker thread, but the Call object manages
   // its own thread safety.
   std::unique_ptr<Call> call_ RTC_GUARDED_BY(worker_thread());
+  std::unique_ptr<ConnectionContext::MediaEngineReference> media_engine_ref_
+      RTC_GUARDED_BY(worker_thread());
   ScopedTaskSafety signaling_thread_safety_;
   scoped_refptr<PendingTaskSafetyFlag> network_thread_safety_;
   scoped_refptr<PendingTaskSafetyFlag> worker_thread_safety_;
@@ -674,8 +697,7 @@ class PeerConnection : public PeerConnectionInternal,
 
   std::unique_ptr<LegacyStatsCollector> legacy_stats_
       RTC_GUARDED_BY(signaling_thread());  // A pointer is passed to senders_
-  scoped_refptr<RTCStatsCollector> stats_collector_
-      RTC_GUARDED_BY(signaling_thread());
+  RTCStatsCollector stats_collector_ RTC_GUARDED_BY(signaling_thread());
 
   const std::string session_id_;
 
@@ -720,6 +742,39 @@ class PeerConnection : public PeerConnectionInternal,
   std::unique_ptr<RtpTransmissionManager> rtp_manager_;
 
   std::unique_ptr<CodecLookupHelper> codec_lookup_helper_;
+
+  template <const SessionDescriptionInterface* (SdpStateProvider::*accessor)()
+                const>
+  const SessionDescriptionInterface* HandleSessionDescriptionAccessor(
+      std::unique_ptr<SessionDescriptionInterface>& clone) const {
+    if (signaling_thread()->IsCurrent()) {
+      RTC_DCHECK_RUN_ON(signaling_thread());
+      return (sdp_handler_.get()->*accessor)();
+    }
+    signaling_thread()->BlockingCall([&] {
+      RTC_DCHECK_RUN_ON(signaling_thread());
+      const SessionDescriptionInterface* desc =
+          (sdp_handler_.get()->*accessor)();
+      clone = desc ? desc->Clone() : nullptr;
+    });
+    return clone.get();
+  }
+
+  // Optionally set clones of the properties as owned by SdpOfferAnswerHandler.
+  // When these properties are accessed from outside the signaling thread,
+  // we clone the description on the signaling thread and return a pointer to
+  // the clone instead.
+  mutable std::unique_ptr<SessionDescriptionInterface> local_description_clone_;
+  mutable std::unique_ptr<SessionDescriptionInterface>
+      remote_description_clone_;
+  mutable std::unique_ptr<SessionDescriptionInterface>
+      current_local_description_clone_;
+  mutable std::unique_ptr<SessionDescriptionInterface>
+      current_remote_description_clone_;
+  mutable std::unique_ptr<SessionDescriptionInterface>
+      pending_local_description_clone_;
+  mutable std::unique_ptr<SessionDescriptionInterface>
+      pending_remote_description_clone_;
 
   // This variable needs to be the last one in the class.
   WeakPtrFactory<PeerConnection> weak_factory_;

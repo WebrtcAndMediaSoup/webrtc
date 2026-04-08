@@ -23,6 +23,7 @@
 #include "api/candidate.h"
 #include "api/environment/environment.h"
 #include "api/environment/environment_factory.h"
+#include "api/field_trials.h"
 #include "api/test/rtc_error_matchers.h"
 #include "api/transport/enums.h"
 #include "api/units/time_delta.h"
@@ -52,13 +53,12 @@
 #include "rtc_base/network_constants.h"
 #include "rtc_base/socket.h"
 #include "rtc_base/socket_address.h"
-#include "rtc_base/third_party/sigslot/sigslot.h"
 #include "rtc_base/thread.h"
 #include "rtc_base/virtual_socket_server.h"
 #include "system_wrappers/include/metrics.h"
+#include "test/create_test_field_trials.h"
 #include "test/gmock.h"
 #include "test/gtest.h"
-#include "test/scoped_key_value_config.h"
 #include "test/wait_until.h"
 
 using ::testing::Contains;
@@ -144,7 +144,7 @@ void CheckStunKeepaliveIntervalOfAllReadyPorts(
          port->GetProtocol() == webrtc::PROTO_UDP)) {
       EXPECT_EQ(
           static_cast<const webrtc::UDPPort*>(port)->stun_keepalive_delay(),
-          expected);
+          webrtc::TimeDelta::Millis(expected));
     }
   }
 }
@@ -153,8 +153,7 @@ void CheckStunKeepaliveIntervalOfAllReadyPorts(
 
 namespace webrtc {
 
-class BasicPortAllocatorTestBase : public ::testing::Test,
-                                   public sigslot::has_slots<> {
+class BasicPortAllocatorTestBase : public ::testing::Test {
  public:
   BasicPortAllocatorTestBase()
       : vss_(new VirtualSocketServer()),
@@ -165,8 +164,9 @@ class BasicPortAllocatorTestBase : public ::testing::Test,
         // must be called.
         nat_factory_(vss_.get(), kNatUdpAddr, kNatTcpAddr),
         nat_socket_factory_(new BasicPacketSocketFactory(&nat_factory_)),
-        stun_server_(TestStunServer::Create(fss_.get(), kStunAddr, thread_)),
-        turn_server_(Thread::Current(),
+        stun_server_(TestStunServer::Create(env_, kStunAddr, *fss_, thread_)),
+        turn_server_(env_,
+                     Thread::Current(),
                      fss_.get(),
                      kTurnUdpIntAddr,
                      kTurnUdpExtAddr),
@@ -287,16 +287,29 @@ class BasicPortAllocatorTestBase : public ::testing::Test,
       absl::string_view ice_pwd) {
     std::unique_ptr<PortAllocatorSession> session =
         allocator_->CreateSession(content_name, component, ice_ufrag, ice_pwd);
-    session->SignalPortReady.connect(this,
-                                     &BasicPortAllocatorTestBase::OnPortReady);
-    session->SignalPortsPruned.connect(
-        this, &BasicPortAllocatorTestBase::OnPortsPruned);
-    session->SignalCandidatesReady.connect(
-        this, &BasicPortAllocatorTestBase::OnCandidatesReady);
-    session->SignalCandidatesRemoved.connect(
-        this, &BasicPortAllocatorTestBase::OnCandidatesRemoved);
-    session->SignalCandidatesAllocationDone.connect(
-        this, &BasicPortAllocatorTestBase::OnCandidatesAllocationDone);
+    session->SubscribePortReady(
+        this, [this](PortAllocatorSession* session, PortInterface* port) {
+          OnPortReady(session, port);
+        });
+    session->SubscribePortsPruned(
+        this, [this](PortAllocatorSession* session,
+                     const std::vector<PortInterface*>& ports) {
+          OnPortsPruned(session, ports);
+        });
+    session->SubscribeCandidatesReady(
+        this, [this](PortAllocatorSession* session,
+                     const std::vector<Candidate>& candidate) {
+          OnCandidatesReady(session, candidate);
+        });
+    session->SubscribeCandidatesRemoved(
+        this, [this](PortAllocatorSession* session,
+                     const std::vector<Candidate>& removed_candidates) {
+          OnCandidatesRemoved(session, removed_candidates);
+        });
+    session->SubscribeCandidatesAllocationDone(
+        this, [this](PortAllocatorSession* session) {
+          OnCandidatesAllocationDone(session);
+        });
     return session;
   }
 
@@ -372,7 +385,7 @@ class BasicPortAllocatorTestBase : public ::testing::Test,
   static bool HasNetwork(const std::vector<const Network*>& networks,
                          const Network& to_be_found) {
     auto it =
-        absl::c_find_if(networks, [to_be_found](const Network* network) {
+        absl::c_find_if(networks, [&to_be_found](const Network* network) {
           return network->description() == to_be_found.description() &&
                  network->name() == to_be_found.name() &&
                  network->prefix() == to_be_found.prefix();
@@ -448,17 +461,12 @@ class BasicPortAllocatorTestBase : public ::testing::Test,
 
   void OnCandidatesRemoved(PortAllocatorSession* session,
                            const std::vector<Candidate>& removed_candidates) {
-    auto new_end = std::remove_if(
-        candidates_.begin(), candidates_.end(),
-        [removed_candidates](Candidate& candidate) {
-          for (const Candidate& removed_candidate : removed_candidates) {
-            if (candidate.MatchesForRemoval(removed_candidate)) {
-              return true;
-            }
-          }
-          return false;
-        });
-    candidates_.erase(new_end, candidates_.end());
+    std::erase_if(candidates_, [removed_candidates](Candidate& candidate) {
+      return absl::c_any_of(
+          removed_candidates, [&candidate](const Candidate& removed_candidate) {
+            return candidate.MatchesForRemoval(removed_candidate);
+          });
+    });
   }
 
   bool HasRelayAddress(const ProtocolAddress& proto_addr) {
@@ -477,9 +485,9 @@ class BasicPortAllocatorTestBase : public ::testing::Test,
 
   void ResetWithStunServer(const SocketAddress& stun_server, bool with_nat) {
     if (with_nat) {
-      nat_server_.reset(new NATServer(
-          NAT_OPEN_CONE, thread_, vss_.get(), kNatUdpAddr, kNatTcpAddr, thread_,
-          vss_.get(), SocketAddress(kNatUdpAddr.ipaddr(), 0)));
+      nat_server_ = std::make_unique<NATServer>(
+          env_, NAT_OPEN_CONE, thread_, vss_.get(), kNatUdpAddr, kNatTcpAddr,
+          thread_, vss_.get(), SocketAddress(kNatUdpAddr.ipaddr(), 0));
     } else {
       nat_socket_factory_ =
           std::make_unique<BasicPacketSocketFactory>(fss_.get());
@@ -1272,7 +1280,7 @@ TEST_F(BasicPortAllocatorTest, TestGetAllPortsWithOneSecondStepDelay) {
 
 TEST_F(BasicPortAllocatorTest, TestSetupVideoRtpPortsWithNormalSendBuffers) {
   AddInterface(kClientAddr);
-  ASSERT_TRUE(CreateSession(ICE_CANDIDATE_COMPONENT_RTP, CN_VIDEO));
+  ASSERT_TRUE(CreateSession(ICE_CANDIDATE_COMPONENT_RTP, "video"));
   session_->StartGettingPorts();
   ASSERT_THAT(
       WaitUntil([&] { return candidate_allocation_done_; }, IsTrue(),
@@ -1597,7 +1605,7 @@ TEST_F(BasicPortAllocatorTest, TestGetAllPortsNoUdpAllowed) {
   EXPECT_TRUE(
       HasCandidate(candidates_, IceCandidateType::kHost, "tcp", kClientAddr));
   // We wait at least for a full STUN timeout, which
-  // webrtc::STUN_TOTAL_TIMEOUT seconds.
+  // STUN_TOTAL_TIMEOUT seconds.
   EXPECT_THAT(WaitUntil([&] { return candidate_allocation_done_; }, IsTrue(),
                         {.timeout = TimeDelta::Millis(STUN_TOTAL_TIMEOUT),
                          .clock = &fake_clock}),
@@ -2524,7 +2532,7 @@ TEST_F(
                  .clock = &fake_clock}),
       IsRtcOk());
   EXPECT_TRUE(candidates_.back().is_local());
-  // We use a shared socket and webrtc::UDPPort handles the srflx candidate.
+  // We use a shared socket and UDPPort handles the srflx candidate.
   EXPECT_EQ(2u, ports_.size());
 }
 
@@ -2727,8 +2735,8 @@ TEST_F(BasicPortAllocatorTest, TestUseTurnServerAsStunSever) {
 }
 
 TEST_F(BasicPortAllocatorTest, TestDoNotUseTurnServerAsStunSever) {
-  test::ScopedKeyValueConfig field_trials(
-      "WebRTC-UseTurnServerAsStunServer/Disabled/");
+  FieldTrials field_trials =
+      CreateTestFieldTrials("WebRTC-UseTurnServerAsStunServer/Disabled/");
   ServerAddresses stun_servers;
   stun_servers.insert(kStunAddr);
   PortConfiguration port_config(stun_servers, "" /* user_name */,

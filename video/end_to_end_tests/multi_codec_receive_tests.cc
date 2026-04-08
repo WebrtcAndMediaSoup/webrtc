@@ -158,7 +158,7 @@ class MultiCodecReceiveTest : public test::CallTest {
     });
   }
 
-  virtual ~MultiCodecReceiveTest() {
+  ~MultiCodecReceiveTest() override {
     SendTask(task_queue(), [this]() {
       send_transport_.reset();
       receive_transport_.reset();
@@ -288,28 +288,42 @@ void MultiCodecReceiveTest::RunTestWithCodecs(
 }
 
 TEST_F(MultiCodecReceiveTest, SingleStreamReceivesVp8Vp9) {
-  RunTestWithCodecs({{"VP8", 1}, {"VP9", 1}, {"VP8", 1}});
+  RunTestWithCodecs({{.payload_name = "VP8", .num_temporal_layers = 1},
+                     {.payload_name = "VP9", .num_temporal_layers = 1},
+                     {.payload_name = "VP8", .num_temporal_layers = 1}});
 }
 
 TEST_F(MultiCodecReceiveTest, SingleStreamReceivesVp8Vp9WithTl) {
-  RunTestWithCodecs({{"VP8", 2}, {"VP9", 2}, {"VP8", 2}});
+  RunTestWithCodecs({{.payload_name = "VP8", .num_temporal_layers = 2},
+                     {.payload_name = "VP9", .num_temporal_layers = 2},
+                     {.payload_name = "VP8", .num_temporal_layers = 2}});
 }
 
 #if defined(WEBRTC_USE_H264)
 TEST_F(MultiCodecReceiveTest, SingleStreamReceivesVp8H264) {
-  RunTestWithCodecs({{"VP8", 1}, {"H264", 1}, {"VP8", 1}});
+  RunTestWithCodecs({{.payload_name = "VP8", .num_temporal_layers = 1},
+                     {.payload_name = "H264", .num_temporal_layers = 1},
+                     {.payload_name = "VP8", .num_temporal_layers = 1}});
 }
 
 TEST_F(MultiCodecReceiveTest, SingleStreamReceivesVp8H264WithTl) {
-  RunTestWithCodecs({{"VP8", 3}, {"H264", 1}, {"VP8", 3}});
+  RunTestWithCodecs({{.payload_name = "VP8", .num_temporal_layers = 3},
+                     {.payload_name = "H264", .num_temporal_layers = 1},
+                     {.payload_name = "VP8", .num_temporal_layers = 3}});
 }
 
 TEST_F(MultiCodecReceiveTest, SingleStreamReceivesVp8Vp9H264) {
-  RunTestWithCodecs({{"VP8", 1}, {"VP9", 1}, {"H264", 1}, {"VP9", 1}});
+  RunTestWithCodecs({{.payload_name = "VP8", .num_temporal_layers = 1},
+                     {.payload_name = "VP9", .num_temporal_layers = 1},
+                     {.payload_name = "H264", .num_temporal_layers = 1},
+                     {.payload_name = "VP9", .num_temporal_layers = 1}});
 }
 
 TEST_F(MultiCodecReceiveTest, SingleStreamReceivesVp8Vp9H264WithTl) {
-  RunTestWithCodecs({{"VP8", 3}, {"VP9", 2}, {"H264", 1}, {"VP9", 3}});
+  RunTestWithCodecs({{.payload_name = "VP8", .num_temporal_layers = 3},
+                     {.payload_name = "VP9", .num_temporal_layers = 2},
+                     {.payload_name = "H264", .num_temporal_layers = 1},
+                     {.payload_name = "VP9", .num_temporal_layers = 3}});
 }
 #endif  // defined(WEBRTC_USE_H264)
 

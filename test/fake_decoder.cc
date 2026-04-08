@@ -10,19 +10,20 @@
 
 #include "test/fake_decoder.h"
 
-#include <string.h>
-
+#include <cstdint>
+#include <cstring>
 #include <memory>
 
 #include "api/scoped_refptr.h"
 #include "api/task_queue/task_queue_factory.h"
+#include "api/units/time_delta.h"
+#include "api/video/encoded_image.h"
 #include "api/video/i420_buffer.h"
 #include "api/video/video_frame.h"
-#include "api/video/video_frame_buffer.h"
 #include "api/video/video_rotation.h"
+#include "api/video_codecs/video_decoder.h"
 #include "modules/video_coding/include/video_error_codes.h"
 #include "rtc_base/checks.h"
-#include "rtc_base/time_utils.h"
 
 namespace webrtc {
 namespace test {
@@ -74,7 +75,7 @@ void FakeDecoder::SetDelayedDecoding(int decode_delay_ms) {
   RTC_CHECK(task_queue_factory_);
   if (!task_queue_) {
     task_queue_ = task_queue_factory_->CreateTaskQueue(
-        "fake_decoder", TaskQueueFactory::Priority::NORMAL);
+        "fake_decoder", TaskQueueFactory::Priority::kNormal);
   }
   decode_delay_ms_ = decode_delay_ms;
 }

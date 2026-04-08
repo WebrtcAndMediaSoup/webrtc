@@ -10,7 +10,6 @@
 
 #include "p2p/dtls/dtls_utils.h"
 
-#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -83,15 +82,15 @@ void PacketStash::Prune(const absl::flat_hash_set<uint32_t>& hashes) {
     return;
   }
   uint32_t before = packets_.size();
-  packets_.erase(std::remove_if(packets_.begin(), packets_.end(),
-                                [&](const auto& val) {
-                                  return hashes.contains(val.hash);
-                                }),
-                 packets_.end());
+  std::erase_if(packets_,
+                [&](const auto& val) { return hashes.contains(val.hash); });
   uint32_t after = packets_.size();
   uint32_t removed = before - after;
   if (pos_ >= removed) {
     pos_ -= removed;
+  }
+  if (pos_ >= packets_.size()) {
+    pos_ = packets_.empty() ? 0 : packets_.size() - 1;
   }
 }
 
@@ -115,6 +114,16 @@ ArrayView<const uint8_t> PacketStash::GetNext() {
   pos_ = (pos + 1) % packets_.size();
   const auto& buffer = packets_[pos].buffer;
   return ArrayView<const uint8_t>(buffer->data(), buffer->size());
+}
+
+std::vector<ArrayView<const uint8_t>> PacketStash::GetAll() const {
+  std::vector<ArrayView<const uint8_t>> ret;
+  ret.reserve(packets_.size());
+  for (const auto& buffer : packets_) {
+    const uint8_t* ptr = buffer.buffer->data();
+    ret.push_back(ArrayView<const uint8_t>(ptr, buffer.buffer->size()));
+  }
+  return ret;
 }
 
 }  // namespace webrtc

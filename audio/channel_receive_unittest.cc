@@ -14,7 +14,6 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
-#include <optional>
 #include <vector>
 
 #include "absl/strings/string_view.h"
@@ -30,6 +29,7 @@
 #include "api/test/mock_frame_transformer.h"
 #include "api/units/time_delta.h"
 #include "api/units/timestamp.h"
+#include "logging/rtc_event_log/mock/mock_rtc_event_log.h"
 #include "modules/audio_device/include/mock_audio_device.h"
 #include "modules/rtp_rtcp/source/ntp_time_util.h"
 #include "modules/rtp_rtcp/source/rtcp_packet/receiver_report.h"
@@ -38,7 +38,6 @@
 #include "modules/rtp_rtcp/source/rtp_packet_received.h"
 #include "rtc_base/logging.h"
 #include "rtc_base/string_encode.h"
-#include "rtc_base/time_utils.h"
 #include "system_wrappers/include/ntp_time.h"
 #include "test/gmock.h"
 #include "test/gtest.h"
@@ -73,14 +72,13 @@ class ChannelReceiveTest : public Test {
   std::unique_ptr<ChannelReceiveInterface> CreateTestChannelReceive() {
     CryptoOptions crypto_options;
     auto channel = CreateChannelReceive(
-        CreateEnvironment(time_controller_.GetClock()),
+        CreateEnvironment(time_controller_.GetClock(), &log_),
         /* neteq_factory= */ nullptr, audio_device_module_.get(), &transport_,
         kLocalSsrc, kRemoteSsrc,
         /* jitter_buffer_max_packets= */ 0,
         /* jitter_buffer_fast_playout= */ false,
         /* jitter_buffer_min_delay_ms= */ 0,
         /* enable_non_sender_rtt= */ false, audio_decoder_factory_,
-        /* codec_pair_id= */ std::nullopt,
         /* frame_decryptor_interface= */ nullptr, crypto_options,
         /* frame_transformer= */ nullptr);
     channel->SetReceiveCodecs(
@@ -92,7 +90,8 @@ class ChannelReceiveTest : public Test {
 
   uint32_t RtpNow() {
     // Note - the "random" offset of this timestamp is zero.
-    return TimeMillis() * 1000 / kSampleRateHz;
+    return time_controller_.GetClock()->TimeInMilliseconds() * 1000 /
+           kSampleRateHz;
   }
 
   RtpPacketReceived CreateRtpPacket() {
@@ -163,12 +162,13 @@ class ChannelReceiveTest : public Test {
     AudioFrame audio_frame;
     channel.OnRtpPacket(CreateRtpPacket());
     channel.GetAudioFrameWithInfo(kSampleRateHz, &audio_frame);
-    CallReceiveStatistics stats = channel.GetRTCPStatistics();
+    ChannelReceiveStatistics stats = channel.GetRTCPStatistics();
     return stats.capture_start_ntp_time_ms;
   }
 
  protected:
   GlobalSimulatedTimeController time_controller_;
+  NiceMock<MockRtcEventLog> log_;
   scoped_refptr<test::MockAudioDeviceModule> audio_device_module_;
   scoped_refptr<AudioDecoderFactory> audio_decoder_factory_;
   MockTransport transport_;
@@ -273,6 +273,15 @@ TEST_F(ChannelReceiveTest, SettingFrameTransformerMultipleTimes) {
   EXPECT_CALL(*mock_frame_transformer, RegisterTransformedFrameCallback)
       .Times(0);
   channel->SetDepacketizerToDecoderFrameTransformer(mock_frame_transformer);
+}
+
+TEST_F(ChannelReceiveTest, LogsReceivedPacketToEventLog) {
+  auto channel = CreateTestChannelReceive();
+
+  RtpPacketReceived packet = CreateRtpPacket();
+
+  EXPECT_CALL(log_, LogProxy);
+  channel->OnRtpPacket(packet);
 }
 
 }  // namespace

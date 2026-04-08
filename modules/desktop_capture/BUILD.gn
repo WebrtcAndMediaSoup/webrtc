@@ -36,6 +36,7 @@ rtc_library("primitives") {
 
   deps = [
     "../../api:scoped_refptr",
+    "../../media:video_common",
     "../../rtc_base:checks",
     "../../rtc_base:refcount",
     "../../rtc_base:stringutils",
@@ -94,6 +95,8 @@ if (rtc_include_tests) {
 
       sources = [
         "linux/wayland/shared_screencast_stream_unittest.cc",
+        "linux/wayland/test/test_egl_dmabuf.cc",
+        "linux/wayland/test/test_egl_dmabuf.h",
         "linux/wayland/test/test_screencast_stream_provider.cc",
         "linux/wayland/test/test_screencast_stream_provider.h",
       ]
@@ -108,6 +111,7 @@ if (rtc_include_tests) {
         "../../rtc_base:checks",
         "../../rtc_base:logging",
         "../../rtc_base:random",
+        "../../rtc_base:stringutils",
         "../../rtc_base:timeutils",
         "../portal",
 
@@ -116,7 +120,6 @@ if (rtc_include_tests) {
         "../../rtc_base:task_queue_for_test",
         "../../rtc_base:threading",
         "../../system_wrappers",
-        "../../test:test_main",
         "../../test:test_support",
         "//api/units:time_delta",
         "//rtc_base:rtc_event",
@@ -157,12 +160,15 @@ if (rtc_include_tests) {
       ":desktop_capture_mock",
       ":primitives",
       "../../api:array_view",
+      "../../api/units:time_delta",
+      "../../api/units:timestamp",
       "../../rtc_base:checks",
       "../../rtc_base:logging",
       "../../rtc_base:random",
       "../../rtc_base:task_queue_for_test",
       "../../rtc_base:threading",
       "../../rtc_base:timeutils",
+      "../../system_wrappers",
       "../../test:test_support",
     ]
 
@@ -201,6 +207,7 @@ if (rtc_include_tests) {
       }
       deps += [
         ":desktop_capture_mock",
+        "../../api:make_ref_counted",
         "../../system_wrappers:metrics",
       ]
       public_configs = [ ":x11_config" ]
@@ -277,6 +284,9 @@ rtc_library("desktop_capture") {
   visibility = [ "*" ]
   defines = []
   deps = [
+    "../../media:video_common",
+    "../../rtc_base/containers:flat_map",
+    "../../rtc_base/containers:flat_set",
     "//third_party/abseil-cpp/absl/memory",
     "//third_party/abseil-cpp/absl/strings",
     "//third_party/abseil-cpp/absl/strings:string_view",
@@ -592,6 +602,7 @@ rtc_library("desktop_capture") {
     ]
     libs += [ "dwmapi.lib" ]
     deps += [
+      "../../api/units:time_delta",
       "../../rtc_base:rtc_event",
       "../../rtc_base:threading",
       "../../rtc_base/win:hstring",

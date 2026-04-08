@@ -34,7 +34,7 @@ namespace internal {
 class MockStatsObserver : public CallStatsObserver {
  public:
   MockStatsObserver() {}
-  virtual ~MockStatsObserver() {}
+  ~MockStatsObserver() override {}
 
   MOCK_METHOD(void, OnRttUpdate, (int64_t, int64_t), (override));
 };
@@ -60,7 +60,7 @@ class CallStats2Test : public ::testing::Test {
   std::unique_ptr<TaskQueueBase, TaskQueueDeleter> task_queue_ =
       CreateDefaultTaskQueueFactory()->CreateTaskQueue(
           "CallStats",
-          TaskQueueFactory::Priority::NORMAL);
+          TaskQueueFactory::Priority::kNormal);
 
   // Note: Since webrtc::Thread doesn't support injecting a Clock, we're going
   // to be using a mix of the fake clock (used by CallStats) as well as the
@@ -295,8 +295,7 @@ TEST_F(CallStats2Test, ProducesHistogramMetrics) {
 
   AsyncSimulateRttUpdate(kRtt);
   loop_.Run();
-  fake_clock_.AdvanceTimeMilliseconds(metrics::kMinRunTimeInSeconds *
-                                      CallStats::kUpdateInterval.ms());
+  fake_clock_.AdvanceTime(metrics::kMinRunTime);
   AsyncSimulateRttUpdate(kRtt);
   loop_.Run();
 

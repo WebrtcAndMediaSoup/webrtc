@@ -8,7 +8,6 @@
  *  be found in the AUTHORS file in the root of the source tree.
  */
 
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -72,9 +71,11 @@ int CountBandwidthDips(std::queue<DataRate> bandwidth_history,
   return dips;
 }
 
-const uint32_t kInitialBitrateKbps = 60;
-const DataRate kInitialBitrate = DataRate::KilobitsPerSec(kInitialBitrateKbps);
-const float kDefaultPacingRate = 2.5f;
+constexpr uint32_t kInitialBitrateKbps = 60;
+constexpr DataRate kInitialBitrate =
+    DataRate::KilobitsPerSec(kInitialBitrateKbps);
+constexpr float kDefaultPacingRate = 2.5f;
+constexpr float kDefaultPacingRateSendSideBwe = 1.1f;
 
 CallClient* CreateVideoSendingClient(
     Scenario* s,
@@ -292,7 +293,68 @@ TEST(GoogCcNetworkControllerTest,
             kInitialBitrate * 5);
 }
 
-TEST(GoogCcNetworkControllerTest, ReactsToChangedNetworkConditions) {
+TEST(GoogCcNetworkControllerTest, ChangeDefaultPacingFactorAfterFirstFeedback) {
+  NetworkControllerTestFixture fixture;
+  std::unique_ptr<NetworkControllerInterface> controller =
+      fixture.CreateController();
+
+  NetworkControlUpdate update = controller->OnNetworkAvailability(
+      {.at_time = Timestamp::Millis(123456), .network_available = true});
+  update =
+      controller->OnProcessInterval({.at_time = Timestamp::Millis(123456)});
+  ASSERT_EQ(update.pacer_config->data_rate(),
+            kInitialBitrate * kDefaultPacingRate);
+
+  TransportPacketsFeedback feedback;
+  feedback.feedback_time = Timestamp::Millis(123457);
+  feedback.packet_feedbacks.push_back(CreatePacketResult(
+      feedback.feedback_time, feedback.feedback_time, 100, PacedPacketInfo()));
+  update = controller->OnTransportPacketsFeedback(feedback);
+  ASSERT_TRUE(update.pacer_config.has_value());
+  EXPECT_GE(update.pacer_config->data_rate(),
+            kInitialBitrate * kDefaultPacingRateSendSideBwe);
+  EXPECT_LT(update.pacer_config->data_rate(),
+            (kInitialBitrate + DataRate::KilobitsPerSec(5)) *
+                kDefaultPacingRateSendSideBwe);
+}
+
+TEST(GoogCcNetworkControllerTest, RespectsConfiguredPacingFactor) {
+  NetworkControllerTestFixture fixture;
+  std::unique_ptr<NetworkControllerInterface> controller =
+      fixture.CreateController();
+
+  NetworkControlUpdate update = controller->OnNetworkAvailability(
+      {.at_time = Timestamp::Millis(123456), .network_available = true});
+  update =
+      controller->OnProcessInterval({.at_time = Timestamp::Millis(123456)});
+  ASSERT_EQ(update.pacer_config->data_rate(),
+            kInitialBitrate * kDefaultPacingRate);
+
+  std::optional<PacerConfig> last_pacer_config;
+  StreamsConfig streams_config;
+  streams_config.pacing_factor = 10;
+
+  update = controller->OnStreamsConfig(streams_config);
+  if (update.pacer_config.has_value()) {
+    last_pacer_config = update.pacer_config;
+  }
+
+  TransportPacketsFeedback feedback;
+  feedback.feedback_time = Timestamp::Millis(123457);
+  feedback.packet_feedbacks.push_back(CreatePacketResult(
+      feedback.feedback_time, feedback.feedback_time, 100, PacedPacketInfo()));
+  update = controller->OnTransportPacketsFeedback(feedback);
+  if (update.pacer_config.has_value()) {
+    last_pacer_config = update.pacer_config;
+  }
+
+  ASSERT_TRUE(last_pacer_config.has_value());
+  EXPECT_GE(last_pacer_config->data_rate(), kInitialBitrate * 10);
+  EXPECT_LT(last_pacer_config->data_rate(),
+            (kInitialBitrate + DataRate::KilobitsPerSec(5)) * 10);
+}
+
+TEST(GoogCcNetworkControllerTest, ReactsToChangedNetworkConditionsFromRemote) {
   NetworkControllerTestFixture fixture;
   std::unique_ptr<NetworkControllerInterface> controller =
       fixture.CreateController();
@@ -338,8 +400,9 @@ TEST(GoogCcNetworkControllerTest, OnNetworkRouteChanged) {
   const DataRate kDefaultMinBitrate = DataRate::KilobitsPerSec(5);
   update = controller->OnNetworkRouteChange(CreateRouteChange(current_time));
   EXPECT_EQ(update.target_rate->target_rate, kDefaultMinBitrate);
-  EXPECT_NEAR(update.pacer_config->data_rate().bps<double>(),
-              kDefaultMinBitrate.bps<double>() * kDefaultPacingRate, 10);
+  EXPECT_EQ(update.pacer_config->data_window,
+            kDefaultMinBitrate * kDefaultPacingRate *
+                PacerConfig::kDefaultTimeInterval);
   EXPECT_EQ(update.probe_cluster_configs.size(), 2u);
 }
 
@@ -588,43 +651,6 @@ TEST(GoogCcScenario, LimitsToFloorIfRttIsHighInTrial) {
 
 TEST(GoogCcScenario, UpdatesTargetRateBasedOnLinkCapacity) {
   UpdatesTargetRateBasedOnLinkCapacity();
-}
-
-TEST(GoogCcScenario, StableEstimateDoesNotVaryInSteadyState) {
-  GoogCcNetworkControllerFactory factory;
-  Scenario s("googcc_unit/stable_target", false);
-  CallClientConfig config;
-  config.transport.cc_factory = &factory;
-  NetworkSimulationConfig net_conf;
-  net_conf.bandwidth = DataRate::KilobitsPerSec(500);
-  net_conf.delay = TimeDelta::Millis(100);
-  auto send_net = s.CreateSimulationNode(net_conf);
-  auto ret_net = s.CreateSimulationNode(net_conf);
-
-  auto* client = CreateVideoSendingClient(&s, config, {send_net}, {ret_net});
-  // Run for a while to allow the estimate to stabilize.
-  s.RunFor(TimeDelta::Seconds(30));
-  DataRate min_stable_target = DataRate::PlusInfinity();
-  DataRate max_stable_target = DataRate::MinusInfinity();
-  DataRate min_target = DataRate::PlusInfinity();
-  DataRate max_target = DataRate::MinusInfinity();
-
-  // Measure variation in steady state.
-  for (int i = 0; i < 20; ++i) {
-    auto stable_target_rate = client->stable_target_rate();
-    auto target_rate = client->target_rate();
-    EXPECT_LE(stable_target_rate, target_rate);
-
-    min_stable_target = std::min(min_stable_target, stable_target_rate);
-    max_stable_target = std::max(max_stable_target, stable_target_rate);
-    min_target = std::min(min_target, target_rate);
-    max_target = std::max(max_target, target_rate);
-    s.RunFor(TimeDelta::Seconds(1));
-  }
-  // We should expect drops by at least 15% (default backoff.)
-  EXPECT_LT(min_target / max_target, 0.85);
-  // We should expect the stable target to be more stable than the immediate one
-  EXPECT_GE(min_stable_target / max_stable_target, min_target / max_target);
 }
 
 TEST(GoogCcScenario, LossBasedControlDoesModestBackoffToHighLoss) {

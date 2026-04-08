@@ -26,11 +26,13 @@
 #include <vector>
 
 #include "absl/functional/any_invocable.h"
+#include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
 #include "api/array_view.h"
 #include "api/field_trials_view.h"
 #include "api/sequence_checker.h"
 #include "api/task_queue/pending_task_safety_flag.h"
+#include "api/task_queue/task_queue_base.h"
 #include "api/units/time_delta.h"
 #include "rtc_base/buffer.h"
 #include "rtc_base/checks.h"
@@ -38,9 +40,15 @@
 #include "rtc_base/numerics/safe_conversions.h"
 #include "rtc_base/openssl_adapter.h"
 #include "rtc_base/openssl_digest.h"
+#include "rtc_base/openssl_utility.h"
+#include "rtc_base/ssl_certificate.h"
 #include "rtc_base/ssl_identity.h"
 #include "rtc_base/ssl_stream_adapter.h"
+#include "rtc_base/stream.h"
+#include "rtc_base/string_encode.h"
 #include "rtc_base/task_utils/repeating_task.h"
+#include "rtc_base/time_utils.h"
+
 #ifdef OPENSSL_IS_BORINGSSL
 #include <openssl/digest.h>
 #include <openssl/dtls1.h>
@@ -53,12 +61,6 @@
 #else
 #include "rtc_base/openssl_identity.h"
 #endif
-#include "rtc_base/openssl_utility.h"
-#include "rtc_base/ssl_certificate.h"
-#include "rtc_base/stream.h"
-#include "rtc_base/string_encode.h"
-#include "rtc_base/thread.h"
-#include "rtc_base/time_utils.h"
 
 #if (OPENSSL_VERSION_NUMBER < 0x10100000L)
 #error "webrtc requires at least OpenSSL version 1.1.0, to support DTLS-SRTP"
@@ -66,8 +68,7 @@
 
 namespace {
 // Value specified in RFC 5764.
-static constexpr absl::string_view kDtlsSrtpExporterLabel =
-    "EXTRACTOR-dtls_srtp";
+constexpr absl::string_view kDtlsSrtpExporterLabel = "EXTRACTOR-dtls_srtp";
 }  // namespace
 
 namespace webrtc {
@@ -82,10 +83,10 @@ struct SrtpCipherMapEntry {
 
 // This isn't elegant, but it's better than an external reference
 constexpr SrtpCipherMapEntry kSrtpCipherMap[] = {
-    {"SRTP_AES128_CM_SHA1_80", kSrtpAes128CmSha1_80},
-    {"SRTP_AES128_CM_SHA1_32", kSrtpAes128CmSha1_32},
-    {"SRTP_AEAD_AES_128_GCM", kSrtpAeadAes128Gcm},
-    {"SRTP_AEAD_AES_256_GCM", kSrtpAeadAes256Gcm}};
+    {.internal_name = "SRTP_AES128_CM_SHA1_80", .id = kSrtpAes128CmSha1_80},
+    {.internal_name = "SRTP_AES128_CM_SHA1_32", .id = kSrtpAes128CmSha1_32},
+    {.internal_name = "SRTP_AEAD_AES_128_GCM", .id = kSrtpAeadAes128Gcm},
+    {.internal_name = "SRTP_AEAD_AES_256_GCM", .id = kSrtpAeadAes256Gcm}};
 
 #ifdef OPENSSL_IS_BORINGSSL
 // Enabled by EnableTimeCallbackForTesting. Should never be set in production
@@ -140,35 +141,66 @@ constexpr int kForceDtls13Only = 2;
 #endif
 
 int GetForceDtls13(const FieldTrialsView* field_trials) {
-  if (field_trials == nullptr) {
-    return kForceDtls13Off;
-  }
 #ifdef DTLS1_3_VERSION
-  auto mode = field_trials->Lookup("WebRTC-ForceDtls13");
-  RTC_LOG(LS_WARNING) << "WebRTC-ForceDtls13: " << mode;
-  if (mode == "Enabled") {
-    return kForceDtls13Enabled;
-  } else if (mode == "Only") {
-    return kForceDtls13Only;
+  if (field_trials) {
+#if defined(WEBRTC_CHROMIUM_BUILD)
+    if (field_trials->IsDisabled("WebRTC-ForceDtls13")) {
+      RTC_LOG(LS_WARNING) << "WebRTC-ForceDtls13 Disabled";
+      return kForceDtls13Off;
+    }
+#else
+    if (field_trials->IsEnabled("WebRTC-ForceDtls13")) {
+      RTC_LOG(LS_WARNING) << "WebRTC-ForceDtls13 Enabled";
+      return kForceDtls13Enabled;
+    }
+#endif  // defined(WEBRTC_CHROMIUM_BUILD)
+    if (field_trials->Lookup("WebRTC-ForceDtls13") == "Only") {
+      RTC_LOG(LS_WARNING) << "WebRTC-ForceDtls13 Only";
+      return kForceDtls13Only;
+    }
   }
-#endif
+  // Default behavior:
+#if defined(WEBRTC_CHROMIUM_BUILD)
+  RTC_LOG(LS_WARNING) << "WebRTC-ForceDtls13 Enabled";
+  return kForceDtls13Enabled;
+#else
+  RTC_LOG(LS_WARNING) << "WebRTC-ForceDtls13 Disabled";
   return kForceDtls13Off;
+#endif  // defined(WEBRTC_CHROMIUM_BUILD)
+
+#else
+  return kForceDtls13Off;
+#endif  // DTLS1_3_VERSION
 }
 
-}  // namespace
+#ifdef OPENSSL_IS_BORINGSSL
+std::string GetOpenSslError() {
+  std::string error;
+  int64_t error_id;
+  const char* error_file;
+  int error_line;
+  while ((error_id = ERR_get_error_line(&error_file, &error_line)) != 0) {
+    char buf[ERR_ERROR_STRING_BUF_LEN];
+    ERR_error_string_n(error_id, buf, sizeof(buf));
+    absl::StrAppendFormat(&error, "\nOpenSSL error (file: %s, line: %d): %s",
+                          error_file, error_line, buf);
+  }
+  return error;
+}
+#endif
 
 //////////////////////////////////////////////////////////////////////
 // StreamBIO
 //////////////////////////////////////////////////////////////////////
 
-static int stream_write(BIO* h, const char* buf, int num);
-static int stream_read(BIO* h, char* buf, int size);
-static int stream_puts(BIO* h, const char* str);
-static long stream_ctrl(BIO* h, int cmd, long arg1, void* arg2);
-static int stream_new(BIO* h);
-static int stream_free(BIO* data);
+int stream_write(BIO* h, const char* buf, int num);
+int stream_read(BIO* h, char* buf, int size);
+int stream_puts(BIO* h, const char* str);
+long stream_ctrl(BIO* h, int cmd, long arg1, void* arg2);
+int stream_new(BIO* h);
+int stream_free(BIO* data);
 
-static BIO_METHOD* BIO_stream_method() {
+BIO_METHOD* BIO_stream_method() {
   static BIO_METHOD* method = [] {
     BIO_METHOD* method = BIO_meth_new(BIO_TYPE_BIO, "stream");
     BIO_meth_set_write(method, stream_write);
@@ -182,7 +214,7 @@ static BIO_METHOD* BIO_stream_method() {
   return method;
 }
 
-static BIO* BIO_new_stream(StreamInterface* stream) {
+BIO* BIO_new_stream(StreamInterface* stream) {
   BIO* ret = BIO_new(BIO_stream_method());
   if (ret == nullptr) {
     return nullptr;
@@ -193,21 +225,21 @@ static BIO* BIO_new_stream(StreamInterface* stream) {
 
 // bio methods return 1 (or at least non-zero) on success and 0 on failure.
 
-static int stream_new(BIO* b) {
+int stream_new(BIO* b) {
   BIO_set_shutdown(b, 0);
   BIO_set_init(b, 1);
   BIO_set_data(b, nullptr);
   return 1;
 }
 
-static int stream_free(BIO* b) {
+int stream_free(BIO* b) {
   if (b == nullptr) {
     return 0;
   }
   return 1;
 }
 
-static int stream_read(BIO* b, char* out, int outl) {
+int stream_read(BIO* b, char* out, int outl) {
   if (!out) {
     return -1;
   }
@@ -225,7 +257,7 @@ static int stream_read(BIO* b, char* out, int outl) {
   return -1;
 }
 
-static int stream_write(BIO* b, const char* in, int inl) {
+int stream_write(BIO* b, const char* in, int inl) {
   if (!in) {
     return -1;
   }
@@ -243,11 +275,11 @@ static int stream_write(BIO* b, const char* in, int inl) {
   return -1;
 }
 
-static int stream_puts(BIO* b, const char* str) {
+int stream_puts(BIO* b, const char* str) {
   return stream_write(b, str, checked_cast<int>(strlen(str)));
 }
 
-static long stream_ctrl(BIO* b, int cmd, long num, void* ptr) {
+long stream_ctrl(BIO* b, int cmd, long num, void* ptr) {
   switch (cmd) {
     case BIO_CTRL_RESET:
       return 0;
@@ -260,6 +292,7 @@ static long stream_ctrl(BIO* b, int cmd, long num, void* ptr) {
     case BIO_CTRL_PENDING:
       return 0;
     case BIO_CTRL_FLUSH: {
+      // Flush signals the end of a flight of handshake packets.
       StreamInterface* stream = static_cast<StreamInterface*>(BIO_get_data(b));
       RTC_DCHECK(stream);
       if (stream->Flush()) {
@@ -281,6 +314,8 @@ static long stream_ctrl(BIO* b, int cmd, long num, void* ptr) {
   }
 }
 
+}  // namespace
+
 /////////////////////////////////////////////////////////////////////////////
 // OpenSSLStreamAdapter
 /////////////////////////////////////////////////////////////////////////////
@@ -291,7 +326,7 @@ OpenSSLStreamAdapter::OpenSSLStreamAdapter(
     const FieldTrialsView* field_trials)
     : stream_(std::move(stream)),
       handshake_error_(std::move(handshake_error)),
-      owner_(Thread::Current()),
+      owner_(TaskQueueBase::Current()),
       state_(SSL_NONE),
       role_(SSL_CLIENT),
       ssl_read_needs_write_(false),
@@ -317,7 +352,7 @@ void OpenSSLStreamAdapter::SetIdentity(std::unique_ptr<SSLIdentity> identity) {
 #ifdef OPENSSL_IS_BORINGSSL
   identity_.reset(static_cast<BoringSSLIdentity*>(identity.release()));
 #else
-  identity_.reset(static_cast<webrtc::OpenSSLIdentity*>(identity.release()));
+  identity_.reset(static_cast<OpenSSLIdentity*>(identity.release()));
 #endif
 }
 
@@ -463,6 +498,44 @@ bool OpenSSLStreamAdapter::ExportSrtpKeyingMaterial(
   return true;
 }
 
+bool OpenSSLStreamAdapter::AppendSrtpKeyingMaterial(
+    ZeroOnFreeBuffer<uint8_t>& key_buffer) {
+  // Compute size of keying material.
+  int selected_crypto_suite;
+  if (!GetDtlsSrtpCryptoSuite(&selected_crypto_suite)) {
+    RTC_LOG(LS_ERROR) << "No crypto suite";
+    return false;
+  }
+  int key_len, salt_len;
+  if (!GetSrtpKeyAndSaltLengths(selected_crypto_suite, &key_len, &salt_len)) {
+    RTC_LOG(LS_ERROR) << "Unable to get key and salt len from crypto suite";
+    return false;
+  }
+  int key_material_size = key_len * 2 + salt_len * 2;
+  // Arguments are:
+  // keying material/len -- a buffer to hold the keying material.
+  // label               -- the exporter label.
+  //                        part of the RFC defining each exporter
+  //                        usage. We only use RFC 5764 for DTLS-SRTP.
+  // context/context_len -- a context to bind to for this connection;
+  // use_context            optional, can be null, 0 (IN). Not used by WebRTC.
+  bool success = false;
+  key_buffer.AppendData(
+      key_material_size, [&](ArrayView<uint8_t> keying_material) -> size_t {
+        int result = SSL_export_keying_material(
+            ssl_, keying_material.data(), keying_material.size(),
+            kDtlsSrtpExporterLabel.data(), kDtlsSrtpExporterLabel.size(),
+            nullptr, 0, false);
+        if (result != 0) {
+          success = true;
+          return keying_material.size();
+        } else {
+          return 0;  // Consider no data appended
+        }
+      });
+  return success;
+}
+
 uint16_t OpenSSLStreamAdapter::GetPeerSignatureAlgorithm() const {
   if (state_ != SSL_CONNECTED) {
     return 0;
@@ -564,9 +637,23 @@ void OpenSSLStreamAdapter::SetInitialRetransmissionTimeout(int timeout_ms) {
   dtls_handshake_timeout_ms_ = timeout_ms;
 #ifdef OPENSSL_IS_BORINGSSL
   if (ssl_ctx_ != nullptr && ssl_mode_ == SSL_MODE_DTLS) {
-    // TODO (jonaso, webrtc:367395350): Switch to upcoming
-    // DTLSv1_set_timeout_duration.
     DTLSv1_set_initial_timeout_duration(ssl_, dtls_handshake_timeout_ms_);
+  }
+#endif
+}
+
+void OpenSSLStreamAdapter::UpdateRetransmissionTimeout(int timeout_ms) {
+  dtls_handshake_timeout_ms_ = timeout_ms;
+#ifdef OPENSSL_IS_BORINGSSL
+  if (ssl_ctx_ != nullptr && ssl_mode_ == SSL_MODE_DTLS) {
+    // TODO jonaso, webrtc:404763475 : Now that this is actually
+    // implemented in BORING_SSL we need to update test cases that
+    // will otherwise start to fail.
+    // DTLSv1_set_initial_timeout_duration(ssl_, dtls_handshake_timeout_ms_);
+
+    // Clear the DTLS timer
+    timeout_task_.Stop();
+    MaybeSetTimeout();
   }
 #endif
 }
@@ -606,7 +693,7 @@ StreamResult OpenSSLStreamAdapter::Write(ArrayView<const uint8_t> data,
   }
 
   // OpenSSL will return an error if we try to write zero bytes
-  if (data.size() == 0) {
+  if (data.empty()) {
     written = 0;
     return SR_SUCCESS;
   }
@@ -615,6 +702,7 @@ StreamResult OpenSSLStreamAdapter::Write(ArrayView<const uint8_t> data,
 
   int code = SSL_write(ssl_, data.data(), checked_cast<int>(data.size()));
   int ssl_error = SSL_get_error(ssl_, code);
+  MaybeSetTimeout();
   switch (ssl_error) {
     case SSL_ERROR_NONE:
       RTC_DLOG(LS_VERBOSE) << " -- success";
@@ -663,7 +751,7 @@ StreamResult OpenSSLStreamAdapter::Read(ArrayView<uint8_t> data,
   }
 
   // Don't trust OpenSSL with zero byte reads
-  if (data.size() == 0) {
+  if (data.empty()) {
     read = 0;
     return SR_SUCCESS;
   }
@@ -672,6 +760,7 @@ StreamResult OpenSSLStreamAdapter::Read(ArrayView<uint8_t> data,
 
   const int code = SSL_read(ssl_, data.data(), checked_cast<int>(data.size()));
   const int ssl_error = SSL_get_error(ssl_, code);
+  MaybeSetTimeout();
 
   switch (ssl_error) {
     case SSL_ERROR_NONE:
@@ -718,9 +807,10 @@ void OpenSSLStreamAdapter::FlushInput(unsigned int left) {
     // This should always succeed
     const int toread = (sizeof(buf) < left) ? sizeof(buf) : left;
     const int code = SSL_read(ssl_, buf, toread);
-
     const int ssl_error = SSL_get_error(ssl_, code);
     RTC_DCHECK(ssl_error == SSL_ERROR_NONE);
+
+    MaybeSetTimeout();
 
     if (ssl_error != SSL_ERROR_NONE) {
       RTC_DLOG(LS_VERBOSE) << " -- error " << code;
@@ -850,10 +940,15 @@ void OpenSSLStreamAdapter::SetTimeout(int delay_ms) {
           // We check the timer even after SSL_CONNECTED,
           // but ContinueSSL() is only needed when SSL_CONNECTING
           if (state_ == SSL_CONNECTING) {
+            // Note: timeout is set inside ContinueSSL()
             ContinueSSL();
+          } else if (state_ == SSL_CONNECTED) {
+            MaybeSetTimeout();
+          } else {
+            RTC_DCHECK_NOTREACHED() << "state_: " << state_;
           }
         } else {
-          RTC_DCHECK_NOTREACHED();
+          RTC_DCHECK_NOTREACHED() << "flag->alive() == false";
         }
         // This callback will never run again (stopped above).
         return TimeDelta::PlusInfinity();
@@ -968,15 +1063,19 @@ int OpenSSLStreamAdapter::ContinueSSL() {
     }
   }
 
-  if (ssl_ != nullptr) {
+  MaybeSetTimeout();
+
+  return 0;
+}
+
+void OpenSSLStreamAdapter::MaybeSetTimeout() {
+  if (ssl_ != nullptr && !timeout_task_.Running()) {
     struct timeval timeout;
     if (DTLSv1_get_timeout(ssl_, &timeout)) {
       int delay = timeout.tv_sec * 1000 + timeout.tv_usec / 1000;
       SetTimeout(delay);
     }
   }
-
-  return 0;
 }
 
 void OpenSSLStreamAdapter::Error(absl::string_view context,
@@ -986,6 +1085,11 @@ void OpenSSLStreamAdapter::Error(absl::string_view context,
   RTC_DCHECK_RUN_ON(&callback_sequence_);
   RTC_LOG(LS_WARNING) << "OpenSSLStreamAdapter::Error(" << context << ", "
                       << err << ", " << static_cast<int>(alert) << ")";
+#ifdef OPENSSL_IS_BORINGSSL
+  if (err == SSL_ERROR_SSL) {
+    RTC_LOG(LS_WARNING) << "GetOpenSslError: " << GetOpenSslError();
+  }
+#endif
   state_ = SSL_ERROR;
   ssl_error_code_ = err;
   Cleanup(alert);
@@ -1203,7 +1307,7 @@ int OpenSSLStreamAdapter::SSLVerifyCallback(X509_STORE_CTX* store, void* arg) {
   // Record the peer's certificate.
   X509* cert = X509_STORE_CTX_get0_cert(store);
   stream->peer_cert_chain_.reset(
-      new SSLCertChain(std::make_unique<webrtc::OpenSSLCertificate>(cert)));
+      new SSLCertChain(std::make_unique<OpenSSLCertificate>(cert)));
 
   // If the peer certificate digest isn't known yet, we'll wait to verify
   // until it's known, and for now just return a success status.
@@ -1269,16 +1373,17 @@ static const cipher_list OK_ECDSA_ciphers[] = {
 
 static const cipher_list OK_DTLS13_ciphers[] = {
 #ifdef TLS1_3_CK_AES_128_GCM_SHA256  // BoringSSL TLS 1.3
-    {static_cast<uint16_t>(TLS1_3_CK_AES_128_GCM_SHA256 & 0xffff),
-     "TLS_AES_128_GCM_SHA256"},
+    {.cipher = static_cast<uint16_t>(TLS1_3_CK_AES_128_GCM_SHA256 & 0xffff),
+     .cipher_str = "TLS_AES_128_GCM_SHA256"},
 #endif
 #ifdef TLS1_3_CK_AES_256_GCM_SHA256  // BoringSSL TLS 1.3
     {static_cast<uint16_t>(TLS1_3_CK_AES_256_GCM_SHA256 & 0xffff),
      "TLS_AES_256_GCM_SHA256"},
 #endif
 #ifdef TLS1_3_CK_CHACHA20_POLY1305_SHA256  // BoringSSL TLS 1.3
-    {static_cast<uint16_t>(TLS1_3_CK_CHACHA20_POLY1305_SHA256 & 0xffff),
-     "TLS_CHACHA20_POLY1305_SHA256"},
+    {.cipher =
+         static_cast<uint16_t>(TLS1_3_CK_CHACHA20_POLY1305_SHA256 & 0xffff),
+     .cipher_str = "TLS_CHACHA20_POLY1305_SHA256"},
 #endif
 };
 

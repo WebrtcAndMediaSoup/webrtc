@@ -18,6 +18,7 @@
 #include <iterator>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "absl/strings/ascii.h"
@@ -27,6 +28,19 @@
 #include "modules/desktop_capture/full_screen_application_handler.h"
 #include "rtc_base/logging.h"  // For RTC_LOG_GLE
 #include "rtc_base/string_utils.h"
+#include "system_wrappers/include/metrics.h"
+
+void RecordFullScreenDetectorResult(FullScreenDetectorResult result) {
+  RTC_HISTOGRAM_ENUMERATION(
+      "WebRTC.Screenshare.FullScreenDetectorResult", static_cast<int>(result),
+      static_cast<int>(FullScreenDetectorResult::kMaxValue));
+}
+
+void RecordFullScreenFindEditorResult(FullScreenFindEditorResult result) {
+  RTC_HISTOGRAM_ENUMERATION(
+      "WebRTC.Screenshare.FullScreenFindEditorResult", static_cast<int>(result),
+      static_cast<int>(FullScreenFindEditorResult::kMaxValue));
+}
 
 namespace webrtc {
 namespace {
@@ -52,6 +66,26 @@ bool CheckWindowClassName(HWND window, const wchar_t* class_name) {
   return wcsncmp(buffer, class_name, classNameLength) == 0;
 }
 
+bool IsFullScreenWindow(HWND wnd) {
+  // Get the monitor info of the display monitor where the window is.
+  MONITORINFO monitor_info = {sizeof(monitor_info)};
+  if (!::GetMonitorInfo(::MonitorFromWindow(wnd, MONITOR_DEFAULTTONEAREST),
+                        &monitor_info)) {
+    return false;
+  }
+
+  // Verifies if the window rectangle is same as the monitor.
+  RECT wnd_rect;
+  if (!::GetWindowRect(wnd, &wnd_rect) ||
+      !::EqualRect(&wnd_rect, &monitor_info.rcMonitor)) {
+    return false;
+  }
+
+  // Check if the window style does not have WS_OVERLAPPEDWINDOW as the full
+  // screen window should not have a title bar or border.
+  return !(::GetWindowLongPtr(wnd, GWL_STYLE) & WS_OVERLAPPEDWINDOW);
+}
+
 std::string WindowText(HWND window) {
   size_t len = ::GetWindowTextLength(window);
   if (len == 0) {
@@ -63,7 +97,7 @@ std::string WindowText(HWND window) {
   if (copied == 0) {
     return std::string();
   }
-  return webrtc::ToUtf8(buffer.data(), copied);
+  return ToUtf8(buffer.data(), copied);
 }
 
 DWORD WindowProcessId(HWND window) {
@@ -101,12 +135,14 @@ DesktopCapturer::SourceList GetProcessWindows(
 
 FullScreenPowerPointHandler::FullScreenPowerPointHandler(
     DesktopCapturer::SourceId sourceId)
-    : FullScreenApplicationHandler(sourceId) {}
+    : FullScreenApplicationHandler(sourceId),
+      was_slide_show_created_after_capture_started_(false),
+      full_screen_detector_result_(FullScreenDetectorResult::kUnknown) {}
 
 DesktopCapturer::SourceId FullScreenPowerPointHandler::FindFullScreenWindow(
     const DesktopCapturer::SourceList& window_list,
     int64_t timestamp) const {
-  if (!UseHeuristicFullscreenPowerPointWindows() || window_list.empty()) {
+  if (window_list.empty()) {
     return 0;
   }
 
@@ -121,22 +157,128 @@ DesktopCapturer::SourceId FullScreenPowerPointHandler::FindFullScreenWindow(
   // No relevant windows with the same process id as the `original_window` were
   // found.
   if (powerpoint_windows.empty()) {
+    was_slide_show_created_after_capture_started_ = true;
     return 0;
   }
 
+  bool do_same_title_editors_exist = false;
+  bool does_slide_show_exist = false;
+  DesktopCapturer::SourceId full_screen_slide_show_id = 0;
   const std::string original_document_title =
       GetDocumentTitleFromEditor(original_window);
+  auto result = full_screen_detector_result_;
   for (const auto& source : powerpoint_windows) {
     HWND window = reinterpret_cast<HWND>(source.id);
+
+    // If another PowerPoint editor window with the same title exists, then we
+    // don't use the heuristic as we don't know which editor has opened the
+    // slide show.
+    if (GetWindowType(window) == WindowType::kEditor &&
+        GetDocumentTitleFromEditor(window) == original_document_title) {
+      do_same_title_editors_exist = true;
+      result = FullScreenDetectorResult::kFailureDueToSameTitleWindows;
+    }
 
     // Looking for fullscreen slide show window for the corresponding editor
     // document.
     if (GetWindowType(window) == WindowType::kSlideShow &&
         GetDocumentTitleFromSlideShow(window) == original_document_title) {
-      return source.id;
+      does_slide_show_exist = true;
+      full_screen_slide_show_id = source.id;
     }
   }
-  return 0;
+  if (does_slide_show_exist) {
+    if (!was_slide_show_created_after_capture_started_) {
+      full_screen_slide_show_id = 0;
+      result = FullScreenDetectorResult::kFailureDueToSlideShowWasNotChosen;
+    } else if (do_same_title_editors_exist) {
+      full_screen_slide_show_id = 0;
+      result = FullScreenDetectorResult::kFailureDueToSameTitleWindows;
+    } else {
+      result = FullScreenDetectorResult::kSuccess;
+    }
+  } else {
+    was_slide_show_created_after_capture_started_ = true;
+  }
+
+  if (full_screen_detector_result_ != result) {
+    full_screen_detector_result_ = result;
+    RecordFullScreenDetectorResult(result);
+  }
+  return full_screen_slide_show_id;
+}
+
+DesktopCapturer::SourceId FullScreenPowerPointHandler::FindEditorWindow(
+    const DesktopCapturer::SourceList& window_list) const {
+  if (!UseHeuristicForFindingEditor() || window_list.empty()) {
+    return 0;
+  }
+
+  auto original_window = reinterpret_cast<HWND>(GetSourceId());
+  if (GetWindowType(original_window) == WindowType::kEditor) {
+    return GetSourceId();
+  }
+
+  if (GetWindowType(original_window) != WindowType::kSlideShow) {
+    return 0;
+  }
+
+  DesktopCapturer::SourceList powerpoint_windows = GetProcessWindows(
+      window_list, WindowProcessId(original_window), original_window);
+
+  // No relevant windows with the same process id as the `original_window` were
+  // found.
+  if (powerpoint_windows.empty()) {
+    return 0;
+  }
+
+  std::unordered_set<DesktopCapturer::SourceId> editor_ids;
+  const std::string original_document_title =
+      GetDocumentTitleFromSlideShow(original_window);
+  for (const auto& source : powerpoint_windows) {
+    auto window_id = reinterpret_cast<HWND>(source.id);
+    // Looking for editor window for the corresponding fullscreen slide show
+    // window.
+    if (GetWindowType(window_id) == WindowType::kEditor &&
+        GetDocumentTitleFromEditor(window_id) == original_document_title) {
+      editor_ids.insert(source.id);
+    }
+  }
+
+  if (editor_ids.size() != 1) {
+    RecordFullScreenFindEditorResult(
+        FullScreenFindEditorResult::kFailureDueToSameTitleWindows);
+    // If `editor_ids` has more than one id, then there are multiple open
+    // editors with the same title as the full screen slide show and then
+    // there's no way of knowing which editor has opened the slide show.
+    return 0;
+  }
+
+  RecordFullScreenFindEditorResult(FullScreenFindEditorResult::kSuccess);
+  return *editor_ids.begin();
+}
+
+void FullScreenPowerPointHandler::SetSlideShowCreationStateForTest(
+    bool fullscreen_slide_show_started_after_capture_start) {
+  was_slide_show_created_after_capture_started_ =
+      fullscreen_slide_show_started_after_capture_start;
+}
+
+void FullScreenPowerPointHandler::SetEditorWasFound() {
+  if (!UseHeuristicForFindingEditor())
+    return;
+
+  // Mark `was_slide_show_created_after_capture_started_` true if editor was
+  // found for the chosen slide show window.
+  // This ensures that when we call FindFullScreenWindow, the function finds the
+  // slide show window and returns it. If
+  // `was_slide_show_created_after_capture_started_` was marked false (which is
+  // the default case when a FullScreenPowerPointHandler class is created),
+  // FindFullScreenWindow doesn't return the slide show window because we think
+  // it's the user's intention to share the editor window as the user explicitly
+  // chose to share the editor window even when both editor and slide show
+  // window were available for sharing.
+  was_slide_show_created_after_capture_started_ = true;
 }
 
 FullScreenPowerPointHandler::WindowType
@@ -185,12 +327,8 @@ bool FullScreenPowerPointHandler::IsEditorWindow(HWND window) const {
 }
 
 bool FullScreenPowerPointHandler::IsSlideShowWindow(HWND window) const {
-  // TODO(https://crbug.com/409473386): Change this to use GetWindowLongPtr
-  // instead as recommended in the MS Windows API.
-  // https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowlongptra
-  const bool has_minimize_or_maximize_buttons =
-      ::GetWindowLong(window, GWL_STYLE) & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX);
-  return !has_minimize_or_maximize_buttons;
+  return CheckWindowClassName(window, L"screenClass") &&
+         IsFullScreenWindow(window);
 }
 
 class OpenOfficeApplicationHandler : public FullScreenApplicationHandler {

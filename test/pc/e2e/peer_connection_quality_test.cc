@@ -57,12 +57,9 @@
 #include "rtc_base/task_queue_for_test.h"
 #include "rtc_base/task_utils/repeating_task.h"
 #include "rtc_base/thread.h"
-#include "system_wrappers/include/field_trial.h"
 #include "test/gtest.h"
 #include "test/pc/e2e/analyzer/audio/default_audio_quality_analyzer.h"
 #include "test/pc/e2e/analyzer/video/default_video_quality_analyzer.h"
-#include "test/pc/e2e/analyzer/video/single_process_encoded_image_data_injector.h"
-#include "test/pc/e2e/analyzer/video/video_frame_tracking_id_injector.h"
 #include "test/pc/e2e/analyzer/video/video_quality_analyzer_injection_helper.h"
 #include "test/pc/e2e/analyzer/video/video_quality_metrics_reporter.h"
 #include "test/pc/e2e/cross_media_metrics_reporter.h"
@@ -182,18 +179,10 @@ PeerConnectionE2EQualityTest::PeerConnectionE2EQualityTest(
     video_quality_analyzer = std::make_unique<DefaultVideoQualityAnalyzer>(
         time_controller_.GetClock(), metrics_logger_);
   }
-  if (field_trial::IsEnabled("WebRTC-VideoFrameTrackingIdAdvertised")) {
-    encoded_image_data_propagator_ =
-        std::make_unique<VideoFrameTrackingIdInjector>();
-  } else {
-    encoded_image_data_propagator_ =
-        std::make_unique<SingleProcessEncodedImageDataInjector>();
-  }
   video_quality_analyzer_injection_helper_ =
       std::make_unique<VideoQualityAnalyzerInjectionHelper>(
           time_controller_.GetClock(), std::move(video_quality_analyzer),
-          encoded_image_data_propagator_.get(),
-          encoded_image_data_propagator_.get());
+          &encoded_image_data_propagator_, &encoded_image_data_propagator_);
 
   if (audio_quality_analyzer == nullptr) {
     audio_quality_analyzer =
@@ -273,7 +262,7 @@ void PeerConnectionE2EQualityTest::Run(RunParams run_params) {
   // Create a `task_queue_`.
   task_queue_ = std::make_unique<TaskQueueForTest>(
       time_controller_.GetTaskQueueFactory()->CreateTaskQueue(
-          "pc_e2e_quality_test", TaskQueueFactory::Priority::NORMAL));
+          "pc_e2e_quality_test", TaskQueueFactory::Priority::kNormal));
 
   // Create call participants: Alice and Bob.
   // Audio streams are intercepted in AudioDeviceModule, so if it is required to
@@ -334,7 +323,8 @@ void PeerConnectionE2EQualityTest::Run(RunParams run_params) {
       std::make_unique<VideoQualityMetricsReporter>(time_controller_.GetClock(),
                                                     metrics_logger_));
   quality_metrics_reporters_.push_back(
-      std::make_unique<CrossMediaMetricsReporter>(metrics_logger_));
+      std::make_unique<CrossMediaMetricsReporter>(*time_controller_.GetClock(),
+                                                  metrics_logger_));
 
   video_quality_analyzer_injection_helper_->Start(
       test_case_name_,
@@ -479,7 +469,7 @@ void PeerConnectionE2EQualityTest::OnTrackCallback(
   auto* video_track = static_cast<VideoTrackInterface*>(track.get());
   std::unique_ptr<VideoSinkInterface<VideoFrame>> video_sink =
       video_quality_analyzer_injection_helper_->CreateVideoSink(
-          peer_name, peer_subscription, /*report_infra_stats=*/false);
+          peer_name, peer_subscription, /*report_infra_metrics=*/false);
   video_track->AddOrUpdateSink(video_sink.get(), VideoSinkWants());
   output_video_sinks_.push_back(std::move(video_sink));
 }
@@ -654,7 +644,7 @@ void PeerConnectionE2EQualityTest::ExchangeOfferAnswer(
     SignalingInterceptor* signaling_interceptor) {
   std::string log_output;
 
-  auto offer = alice_->CreateOffer();
+  std::unique_ptr<SessionDescriptionInterface> offer = alice_->CreateOffer();
   RTC_CHECK(offer);
   offer->ToString(&log_output);
   RTC_LOG(LS_INFO) << "Original offer: " << log_output;
@@ -671,7 +661,7 @@ void PeerConnectionE2EQualityTest::ExchangeOfferAnswer(
   bool set_remote_offer =
       bob_->SetRemoteDescription(std::move(patch_result.remote_sdp));
   RTC_CHECK(set_remote_offer);
-  auto answer = bob_->CreateAnswer();
+  std::unique_ptr<SessionDescriptionInterface> answer = bob_->CreateAnswer();
   RTC_CHECK(answer);
   answer->ToString(&log_output);
   RTC_LOG(LS_INFO) << "Original answer: " << log_output;

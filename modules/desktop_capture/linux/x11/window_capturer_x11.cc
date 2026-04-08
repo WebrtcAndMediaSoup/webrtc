@@ -15,6 +15,9 @@
 #include <X11/Xutil.h>
 #include <X11/extensions/Xcomposite.h>
 #include <X11/extensions/composite.h>
+// X11 creates a CurrentTime macro, which causes compilation errors when
+// including webrtc::Clock.
+#undef CurrentTime
 
 #include <cstring>
 #include <memory>
@@ -22,6 +25,7 @@
 #include <utility>
 
 #include "api/scoped_refptr.h"
+#include "media/base/video_common.h"
 #include "modules/desktop_capture/desktop_capture_options.h"
 #include "modules/desktop_capture/desktop_capture_types.h"
 #include "modules/desktop_capture/desktop_capturer.h"
@@ -166,13 +170,13 @@ void WindowCapturerX11::CaptureFrame() {
   if (GetWindowState(&atom_cache_, selected_window_) == IconicState) {
     // Window is in minimized. Return a 1x1 frame as same as OSX/Win does.
     std::unique_ptr<DesktopFrame> frame(
-        new BasicDesktopFrame(DesktopSize(1, 1)));
+        new BasicDesktopFrame(DesktopSize(1, 1), FOURCC_ARGB));
     callback_->OnCaptureResult(Result::SUCCESS, std::move(frame));
     return;
   }
 
   std::unique_ptr<DesktopFrame> frame(
-      new BasicDesktopFrame(x_server_pixel_buffer_.window_size()));
+      new BasicDesktopFrame(x_server_pixel_buffer_.window_size(), FOURCC_ARGB));
 
   x_server_pixel_buffer_.Synchronize();
   if (!x_server_pixel_buffer_.CaptureRect(DesktopRect::MakeSize(frame->size()),
@@ -247,6 +251,9 @@ std::unique_ptr<DesktopCapturer> WindowCapturerX11::CreateRawWindowCapturer(
     const DesktopCaptureOptions& options) {
   if (!options.x_display())
     return nullptr;
+
+  RTC_LOG(LS_INFO) << "WindowCapturerX11::CreateRawWindowCapturer creates "
+                      "DesktopCapturer of type WindowCapturerX11";
   return std::unique_ptr<DesktopCapturer>(new WindowCapturerX11(options));
 }
 

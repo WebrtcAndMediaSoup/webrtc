@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "absl/algorithm/container.h"
+#include "api/environment/environment.h"
 #include "api/fec_controller_override.h"
 #include "api/field_trials_view.h"
 #include "api/video/encoded_image.h"
@@ -28,9 +29,7 @@
 #include "modules/video_coding/utility/ivf_file_writer.h"
 #include "rtc_base/strings/string_builder.h"
 #include "rtc_base/synchronization/mutex.h"
-#include "rtc_base/system/file_wrapper.h"
 #include "rtc_base/thread_annotations.h"
-#include "rtc_base/time_utils.h"
 
 namespace webrtc {
 namespace {
@@ -116,9 +115,8 @@ class FrameDumpingEncoder : public VideoEncoder, public EncodedImageCallback {
     if (it != writers_by_simulcast_index_.end()) {
       return *it->second;
     }
-    auto writer = IvfFileWriter::Wrap(
-        FileWrapper::OpenWriteOnly(FilenameFromSimulcastIndex(index)),
-        /*byte_limit=*/100'000'000);
+    auto writer = IvfFileWriter::Wrap(FilenameFromSimulcastIndex(index),
+                                      /*byte_limit=*/100'000'000);
     auto* writer_ptr = writer.get();
     writers_by_simulcast_index_.insert(
         std::make_pair(index, std::move(writer)));
@@ -138,16 +136,16 @@ class FrameDumpingEncoder : public VideoEncoder, public EncodedImageCallback {
 }  // namespace
 
 std::unique_ptr<VideoEncoder> MaybeCreateFrameDumpingEncoderWrapper(
-    std::unique_ptr<VideoEncoder> encoder,
-    const FieldTrialsView& field_trials) {
+    const Environment& env,
+    std::unique_ptr<VideoEncoder> encoder) {
   auto output_directory =
-      field_trials.Lookup(kEncoderDataDumpDirectoryFieldTrial);
+      env.field_trials().Lookup(kEncoderDataDumpDirectoryFieldTrial);
   if (output_directory.empty() || !encoder) {
     return encoder;
   }
   absl::c_replace(output_directory, ';', '/');
-  return std::make_unique<FrameDumpingEncoder>(std::move(encoder), TimeMicros(),
-                                               output_directory);
+  return std::make_unique<FrameDumpingEncoder>(
+      std::move(encoder), env.clock().TimeInMicroseconds(), output_directory);
 }
 
 }  // namespace webrtc

@@ -1,3 +1,4 @@
+#include "test/run_loop.h"
 /*
  *  Copyright 2012 The WebRTC project authors. All Rights Reserved.
  *
@@ -34,8 +35,9 @@
 #include "api/crypto/crypto_options.h"
 #include "api/data_channel_interface.h"
 #include "api/dtls_transport_interface.h"
+#include "api/environment/environment.h"
+#include "api/environment/environment_factory.h"
 #include "api/field_trials.h"
-#include "api/field_trials_view.h"
 #include "api/ice_transport_interface.h"
 #include "api/jsep.h"
 #include "api/make_ref_counted.h"
@@ -63,7 +65,6 @@
 #include "media/base/stream_params.h"
 #include "p2p/base/ice_transport_internal.h"
 #include "p2p/base/port.h"
-#include "p2p/base/port_interface.h"
 #include "p2p/test/fake_ice_transport.h"
 #include "p2p/test/test_turn_customizer.h"
 #include "p2p/test/test_turn_server.h"
@@ -77,6 +78,7 @@
 #include "pc/test/fake_rtc_certificate_generator.h"
 #include "pc/test/fake_video_track_renderer.h"
 #include "pc/test/mock_peer_connection_observers.h"
+#include "pc/test/rtc_stats_obtainer.h"
 #include "pc/video_track_source.h"
 #include "rtc_base/checks.h"
 #include "rtc_base/crypto_random.h"
@@ -85,15 +87,17 @@
 #include "rtc_base/firewall_socket_server.h"
 #include "rtc_base/ip_address.h"
 #include "rtc_base/logging.h"
+#include "rtc_base/net_helper.h"
 #include "rtc_base/socket_address.h"
 #include "rtc_base/socket_factory.h"
 #include "rtc_base/socket_server.h"
 #include "rtc_base/ssl_stream_adapter.h"
+#include "rtc_base/system/plan_b_only.h"
 #include "rtc_base/task_queue_for_test.h"
 #include "rtc_base/thread.h"
-#include "rtc_base/time_utils.h"
 #include "rtc_base/virtual_socket_server.h"
-#include "system_wrappers/include/metrics.h"
+#include "system_wrappers/include/clock.h"
+#include "test/create_test_environment.h"
 #include "test/create_test_field_trials.h"
 #include "test/gmock.h"
 #include "test/gtest.h"
@@ -195,13 +199,22 @@ class MockRtpReceiverObserver : public RtpReceiverObserverInterface {
     ASSERT_EQ(expected_media_type_, media_type);
     first_packet_received_ = true;
   }
+  void OnFirstPacketReceivedAfterReceptiveChange(
+      webrtc::MediaType media_type) override {
+    ASSERT_EQ(expected_media_type_, media_type);
+    first_packet_received_after_receptive_change_ = true;
+  }
 
   bool first_packet_received() const { return first_packet_received_; }
+  bool first_packet_received_after_receptive_change() const {
+    return first_packet_received_after_receptive_change_;
+  }
 
-  virtual ~MockRtpReceiverObserver() {}
+  ~MockRtpReceiverObserver() override {}
 
  private:
   bool first_packet_received_ = false;
+  bool first_packet_received_after_receptive_change_ = false;
   webrtc::MediaType expected_media_type_;
 };
 
@@ -217,7 +230,7 @@ class MockRtpSenderObserver : public RtpSenderObserverInterface {
 
   bool first_packet_sent() const { return first_packet_sent_; }
 
-  virtual ~MockRtpSenderObserver() {}
+  ~MockRtpSenderObserver() override {}
 
  private:
   bool first_packet_sent_ = false;
@@ -254,7 +267,7 @@ class PeerConnectionIntegrationWrapper : public PeerConnectionObserver,
   // will set the whole offer/answer exchange in motion. Just need to wait for
   // the signaling state to reach "stable".
   void CreateAndSetAndSignalOffer() {
-    auto offer = CreateOfferAndWait();
+    std::unique_ptr<SessionDescriptionInterface> offer = CreateOfferAndWait();
     ASSERT_NE(nullptr, offer);
     EXPECT_TRUE(SetLocalDescriptionAndSendSdpMessage(std::move(offer)));
   }
@@ -363,7 +376,7 @@ class PeerConnectionIntegrationWrapper : public PeerConnectionObserver,
 
   scoped_refptr<VideoTrackInterface> CreateLocalVideoTrack() {
     FakePeriodicVideoSource::Config config;
-    config.timestamp_offset_ms = TimeMillis();
+    config.timestamp_offset = env_.clock().CurrentTime();
     return CreateLocalVideoTrackInternal(config);
   }
 
@@ -376,7 +389,7 @@ class PeerConnectionIntegrationWrapper : public PeerConnectionObserver,
       VideoRotation rotation) {
     FakePeriodicVideoSource::Config config;
     config.rotation = rotation;
-    config.timestamp_offset_ms = TimeMillis();
+    config.timestamp_offset = env_.clock().CurrentTime();
     return CreateLocalVideoTrackInternal(config);
   }
 
@@ -497,9 +510,12 @@ class PeerConnectionIntegrationWrapper : public PeerConnectionObserver,
   scoped_refptr<MockStatsObserver> OldGetStatsForTrack(
       MediaStreamTrackInterface* track) {
     auto observer = make_ref_counted<MockStatsObserver>();
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
     EXPECT_TRUE(peer_connection_->GetStats(
         observer.get(), nullptr,
         PeerConnectionInterface::kStatsOutputLevelStandard));
+#pragma clang diagnostic pop
     EXPECT_THAT(
         WaitUntil([&] { return observer->called(); }, ::testing::IsTrue()),
         IsRtcOk());
@@ -513,6 +529,7 @@ class PeerConnectionIntegrationWrapper : public PeerConnectionObserver,
 
   // Synchronously gets stats and returns them. If it times out, fails the test
   // and returns null.
+  // TODO(tommi) - Remove this method in favor of the one that supports RunLoop.
   scoped_refptr<const RTCStatsReport> NewGetStats() {
     auto callback = make_ref_counted<MockRTCStatsCollectorCallback>();
     peer_connection_->GetStats(callback.get());
@@ -520,6 +537,35 @@ class PeerConnectionIntegrationWrapper : public PeerConnectionObserver,
         WaitUntil([&] { return callback->called(); }, ::testing::IsTrue()),
         IsRtcOk());
     return callback->report();
+  }
+
+  scoped_refptr<const RTCStatsReport> NewGetStats(test::RunLoop& run_loop) {
+    scoped_refptr<const RTCStatsReport> report;
+    auto callback = RTCStatsObtainer::Create(&report, run_loop.QuitClosure());
+    peer_connection_->GetStats(callback.get());
+    run_loop.Run();
+    EXPECT_TRUE(report);
+    return report;
+  }
+
+  std::string DtlsCipher() {
+    auto report = NewGetStats();
+    if (!report)
+      return "";
+    auto stats = report->GetStatsOfType<RTCTransportStats>();
+    if (stats.empty() || !stats[0]->dtls_cipher.has_value())
+      return "";
+    return *stats[0]->dtls_cipher;
+  }
+
+  std::string SrtpCipher() {
+    auto report = NewGetStats();
+    if (!report)
+      return "";
+    auto stats = report->GetStatsOfType<RTCTransportStats>();
+    if (stats.empty() || !stats[0]->srtp_cipher.has_value())
+      return "";
+    return *stats[0]->srtp_cipher;
   }
 
   int rendered_width() {
@@ -566,14 +612,14 @@ class PeerConnectionIntegrationWrapper : public PeerConnectionObserver,
            local_rendered_height();
   }
 
-  size_t number_of_remote_streams() {
+  PLAN_B_ONLY size_t number_of_remote_streams() {
     if (!pc()) {
       return 0;
     }
     return pc()->remote_streams()->count();
   }
 
-  StreamCollectionInterface* remote_streams() const {
+  PLAN_B_ONLY StreamCollectionInterface* remote_streams() const {
     if (!pc()) {
       ADD_FAILURE();
       return nullptr;
@@ -581,7 +627,7 @@ class PeerConnectionIntegrationWrapper : public PeerConnectionObserver,
     return pc()->remote_streams().get();
   }
 
-  StreamCollectionInterface* local_streams() {
+  PLAN_B_ONLY StreamCollectionInterface* local_streams() {
     if (!pc()) {
       ADD_FAILURE();
       return nullptr;
@@ -670,11 +716,18 @@ class PeerConnectionIntegrationWrapper : public PeerConnectionObserver,
   std::unique_ptr<SessionDescriptionInterface> CreateOfferAndWait() {
     auto observer = make_ref_counted<MockCreateSessionDescriptionObserver>();
     pc()->CreateOffer(observer.get(), offer_answer_options_);
-    return WaitForDescriptionFromObserver(observer.get());
+    EXPECT_TRUE(WaitUntil([&] { return observer->called(); }));
+    if (!observer->result()) {
+      return nullptr;
+    }
+    auto description = observer->MoveDescription();
+    if (generated_sdp_munger_) {
+      generated_sdp_munger_(description);
+    }
+    return description;
   }
   bool Rollback() {
-    return SetRemoteDescription(
-        CreateSessionDescription(SdpType::kRollback, ""));
+    return SetRemoteDescription(CreateRollbackSessionDescription());
   }
 
   // Functions for querying stats.
@@ -692,7 +745,7 @@ class PeerConnectionIntegrationWrapper : public PeerConnectionObserver,
     std::string sdp;
     EXPECT_TRUE(desc->ToString(&sdp));
     RTC_LOG(LS_INFO) << debug_name_
-                     << ": SetRemoteDescription SDP: type=" << desc->type()
+                     << ": SetRemoteDescription SDP: type=" << desc->GetType()
                      << " contents=\n"
                      << sdp;
     pc()->SetRemoteDescription(std::move(desc), observer);  // desc.release());
@@ -735,6 +788,18 @@ class PeerConnectionIntegrationWrapper : public PeerConnectionObserver,
     return 0;
   }
 
+  uint32_t GetReceivedFrameCount() {
+    scoped_refptr<const RTCStatsReport> report = NewGetStats();
+    auto inbound_stream_stats =
+        report->GetStatsOfType<RTCInboundRtpStreamStats>();
+    for (const auto& stat : inbound_stream_stats) {
+      if (*stat->kind == "video") {
+        return stat->frames_received.value_or(0);
+      }
+    }
+    return 0;
+  }
+
   void set_connection_change_callback(
       std::function<void(PeerConnectionInterface::PeerConnectionState)> func) {
     connection_change_callback_ = std::move(func);
@@ -766,7 +831,7 @@ class PeerConnectionIntegrationWrapper : public PeerConnectionObserver,
     SdpType type = desc->GetType();
     std::string sdp;
     EXPECT_TRUE(desc->ToString(&sdp));
-    RTC_LOG(LS_INFO) << debug_name_ << ": local SDP type=" << desc->type()
+    RTC_LOG(LS_INFO) << debug_name_ << ": local SDP type=" << desc->GetType()
                      << " contents=\n"
                      << sdp;
     pc()->SetLocalDescription(observer.get(), desc.release());
@@ -782,8 +847,12 @@ class PeerConnectionIntegrationWrapper : public PeerConnectionObserver,
 
  private:
   // Constructor used by friend class PeerConnectionIntegrationBaseTest.
-  explicit PeerConnectionIntegrationWrapper(const std::string& debug_name)
-      : debug_name_(debug_name) {}
+  explicit PeerConnectionIntegrationWrapper(const std::string& debug_name,
+                                            Environment env,
+                                            test::RunLoop& run_loop)
+      : run_loop_(run_loop), debug_name_(debug_name), env_(env) {}
+
+  test::RunLoop& run_loop() const { return run_loop_; }
 
   bool Init(const PeerConnectionFactory::Options* options,
             const PeerConnectionInterface::RTCConfiguration* config,
@@ -791,7 +860,6 @@ class PeerConnectionIntegrationWrapper : public PeerConnectionObserver,
             SocketServer* socket_server,
             Thread* network_thread,
             Thread* worker_thread,
-            std::unique_ptr<FieldTrialsView> field_trials,
             std::unique_ptr<FakeRtcEventLogFactory> event_log_factory,
             bool reset_encoder_factory,
             bool reset_decoder_factory,
@@ -831,7 +899,7 @@ class PeerConnectionIntegrationWrapper : public PeerConnectionObserver,
       FakePeriodicVideoSource::Config config) {
     // Set max frame rate to 10fps to reduce the risk of test flakiness.
     // TODO(deadbeef): Do something more robust.
-    config.frame_interval_ms = 100;
+    config.frame_interval = TimeDelta::Millis(100);
 
     video_track_sources_.emplace_back(
         make_ref_counted<FakePeriodicVideoTrackSource>(config,
@@ -860,14 +928,14 @@ class PeerConnectionIntegrationWrapper : public PeerConnectionObserver,
     if (remote_offer_handler_) {
       remote_offer_handler_();
     }
-    auto answer = CreateAnswer();
+    std::unique_ptr<SessionDescriptionInterface> answer = CreateAnswer();
     ASSERT_NE(nullptr, answer);
     EXPECT_TRUE(SetLocalDescriptionAndSendSdpMessage(std::move(answer)));
   }
 
   void HandleIncomingAnswer(SdpType type, const std::string& msg) {
     RTC_LOG(LS_INFO) << debug_name_ << ": HandleIncomingAnswer of type "
-                     << SdpTypeToString(type);
+                     << type;
     std::unique_ptr<SessionDescriptionInterface> desc =
         CreateSessionDescription(type, msg);
     if (received_sdp_munger_) {
@@ -887,11 +955,6 @@ class PeerConnectionIntegrationWrapper : public PeerConnectionObserver,
   std::unique_ptr<SessionDescriptionInterface> CreateAnswer() {
     auto observer = make_ref_counted<MockCreateSessionDescriptionObserver>();
     pc()->CreateAnswer(observer.get(), offer_answer_options_);
-    return WaitForDescriptionFromObserver(observer.get());
-  }
-
-  std::unique_ptr<SessionDescriptionInterface> WaitForDescriptionFromObserver(
-      MockCreateSessionDescriptionObserver* observer) {
     EXPECT_THAT(
         WaitUntil([&] { return observer->called(); }, ::testing::IsTrue()),
         IsRtcOk());
@@ -904,7 +967,6 @@ class PeerConnectionIntegrationWrapper : public PeerConnectionObserver,
     }
     return description;
   }
-
 
   // This is a work around to remove unused fake_video_renderers from
   // transceivers that have either stopped or are no longer receiving.
@@ -1065,7 +1127,7 @@ class PeerConnectionIntegrationWrapper : public PeerConnectionObserver,
   }
 
   void OnIceSelectedCandidatePairChanged(
-      const CandidatePairChangeEvent& event) {
+      const CandidatePairChangeEvent& event) override {
     ice_candidate_pair_change_history_.push_back(event);
   }
 
@@ -1114,6 +1176,9 @@ class PeerConnectionIntegrationWrapper : public PeerConnectionObserver,
     error_event_ =
         IceCandidateErrorEvent(address, port, url, error_code, error_text);
   }
+
+  void OnIceCandidateRemoved(const IceCandidate* candidate) override {}
+
   void OnDataChannel(
       scoped_refptr<DataChannelInterface> data_channel) override {
     RTC_LOG(LS_INFO) << debug_name_ << ": OnDataChannel";
@@ -1130,7 +1195,9 @@ class PeerConnectionIntegrationWrapper : public PeerConnectionObserver,
     return false;
   }
 
+  test::RunLoop& run_loop_;
   std::string debug_name_;
+  const Environment env_;
 
   // Network manager is owned by the `peer_connection_factory_`.
   FakeNetworkManager* fake_network_manager_ = nullptr;
@@ -1216,7 +1283,7 @@ class PeerConnectionIntegrationWrapper : public PeerConnectionObserver,
 
 class MockRtcEventLogOutput : public RtcEventLogOutput {
  public:
-  virtual ~MockRtcEventLogOutput() = default;
+  ~MockRtcEventLogOutput() override = default;
   MOCK_METHOD(bool, IsActive, (), (const, override));
   MOCK_METHOD(bool, Write, (absl::string_view), (override));
 };
@@ -1329,15 +1396,14 @@ class MediaExpectations {
 class MockIceTransport : public IceTransportInterface {
  public:
   MockIceTransport(const std::string& name, int component)
-      : internal_(
-            std::make_unique<FakeIceTransport>(name,
-                                               component,
-                                               nullptr /* network_thread */)) {}
-  ~MockIceTransport() = default;
-  IceTransportInternal* internal() { return internal_.get(); }
+      : internal_(std::make_unique<FakeIceTransportInternal>(name,
+                                                             component,
+                                                             nullptr)) {}
+  ~MockIceTransport() override = default;
+  IceTransportInternal* internal() override { return internal_.get(); }
 
  private:
-  std::unique_ptr<FakeIceTransport> internal_;
+  std::unique_ptr<FakeIceTransportInternal> internal_;
 };
 
 class MockIceTransportFactory : public IceTransportFactory {
@@ -1346,7 +1412,7 @@ class MockIceTransportFactory : public IceTransportFactory {
   scoped_refptr<IceTransportInterface> CreateIceTransport(
       const std::string& transport_name,
       int component,
-      IceTransportInit init) {
+      IceTransportInit init) override {
     RecordIceTransportCreated();
     return make_ref_counted<MockIceTransport>(transport_name, component);
   }
@@ -1362,43 +1428,8 @@ class PeerConnectionIntegrationBaseTest : public ::testing::Test {
   static constexpr char kCallerName[] = "Caller";
   static constexpr char kCalleeName[] = "Callee";
 
-  explicit PeerConnectionIntegrationBaseTest(SdpSemantics sdp_semantics)
-      : sdp_semantics_(sdp_semantics),
-        ss_(new VirtualSocketServer()),
-        fss_(new FirewallSocketServer(ss_.get())),
-        network_thread_(new Thread(fss_.get())),
-        worker_thread_(Thread::Create()) {
-    network_thread_->SetName("PCNetworkThread", this);
-    worker_thread_->SetName("PCWorkerThread", this);
-    RTC_CHECK(network_thread_->Start());
-    RTC_CHECK(worker_thread_->Start());
-    metrics::Reset();
-  }
-
-  ~PeerConnectionIntegrationBaseTest() {
-    // The PeerConnections should be deleted before the TurnCustomizers.
-    // A TurnPort is created with a raw pointer to a TurnCustomizer. The
-    // TurnPort has the same lifetime as the PeerConnection, so it's expected
-    // that the TurnCustomizer outlives the life of the PeerConnection or else
-    // when Send() is called it will hit a seg fault.
-    if (caller_) {
-      caller_->set_signaling_message_receiver(nullptr);
-      caller_->pc()->Close();
-      caller_.reset();
-    }
-    if (callee_) {
-      callee_->set_signaling_message_receiver(nullptr);
-      callee_->pc()->Close();
-      callee_.reset();
-    }
-
-    // If turn servers were created for the test they need to be destroyed on
-    // the network thread.
-    SendTask(network_thread(), [this] {
-      turn_servers_.clear();
-      turn_customizers_.clear();
-    });
-  }
+  explicit PeerConnectionIntegrationBaseTest(SdpSemantics sdp_semantics);
+  ~PeerConnectionIntegrationBaseTest() override;
 
   bool SignalingStateStable() {
     return caller_->SignalingStateStable() && callee_->SignalingStateStable();
@@ -1461,20 +1492,24 @@ class PeerConnectionIntegrationBaseTest : public ::testing::Test {
       dependencies.cert_generator =
           std::make_unique<FakeRTCCertificateGenerator>();
     }
-    std::unique_ptr<PeerConnectionIntegrationWrapper> client(
-        new PeerConnectionIntegrationWrapper(debug_name));
-
     std::string field_trials = field_trials_;
+    EnvironmentFactory env = EnvironmentFactory(env_);
+
     auto it = field_trials_overrides_.find(debug_name);
     if (it != field_trials_overrides_.end()) {
       field_trials = it->second;
+      dependencies.trials = std::make_unique<FieldTrials>(it->second);
     }
-    if (!client->Init(
-            options, &modified_config, std::move(dependencies), fss_.get(),
-            network_thread_.get(), worker_thread_.get(),
-            std::make_unique<FieldTrials>(CreateTestFieldTrials(field_trials)),
-            std::move(event_log_factory), reset_encoder_factory,
-            reset_decoder_factory, create_media_engine)) {
+    env.Set(CreateTestFieldTrialsPtr(field_trials));
+
+    std::unique_ptr<PeerConnectionIntegrationWrapper> client(
+        new PeerConnectionIntegrationWrapper(debug_name, env.Create(),
+                                             run_loop()));
+
+    if (!client->Init(options, &modified_config, std::move(dependencies),
+                      fss_.get(), network_thread_.get(), worker_thread_.get(),
+                      std::move(event_log_factory), reset_encoder_factory,
+                      reset_decoder_factory, create_media_engine)) {
       return nullptr;
     }
     return client;
@@ -1640,7 +1675,8 @@ class PeerConnectionIntegrationBaseTest : public ::testing::Test {
     std::unique_ptr<TestTurnServer> turn_server;
     SendTask(network_thread(), [&] {
       turn_server = std::make_unique<TestTurnServer>(
-          thread, socket_factory, internal_address, external_address, type,
+          CreateTestEnvironment(), thread, socket_factory, internal_address,
+          external_address, type,
           /*ignore_bad_certs=*/true, common_name);
     });
     turn_servers_.push_back(std::move(turn_server));
@@ -1709,7 +1745,7 @@ class PeerConnectionIntegrationBaseTest : public ::testing::Test {
 
   PeerConnectionIntegrationWrapper* caller() { return caller_.get(); }
 
-  // Destroy peerconnections.
+  // Destroy peer connections.
   // This can be used to ensure that all pointers to on-stack mocks
   // get dropped before exit.
   void DestroyPeerConnections() {
@@ -1864,12 +1900,11 @@ class PeerConnectionIntegrationBaseTest : public ::testing::Test {
       callee()->pc()->Close();
   }
 
-  void TestNegotiatedCipherSuite(
-      const PeerConnectionFactory::Options& caller_options,
-      const PeerConnectionFactory::Options& callee_options,
-      int expected_cipher_suite) {
-    ASSERT_TRUE(CreatePeerConnectionWrappersWithOptions(caller_options,
-                                                        callee_options));
+  void TestNegotiatedCipherSuite(const RTCConfiguration& caller_config,
+                                 const RTCConfiguration& callee_config,
+                                 int expected_cipher_suite) {
+    ASSERT_TRUE(
+        CreatePeerConnectionWrappersWithConfig(caller_config, callee_config));
     ConnectFakeSignaling();
     caller()->AddAudioVideoTracks();
     callee()->AddAudioVideoTracks();
@@ -1877,8 +1912,20 @@ class PeerConnectionIntegrationBaseTest : public ::testing::Test {
     ASSERT_THAT(WaitUntil([&] { return DtlsConnected(); }, ::testing::IsTrue()),
                 IsRtcOk());
     EXPECT_THAT(
-        WaitUntil([&] { return caller()->OldGetStats()->SrtpCipher(); },
-                  ::testing::Eq(SrtpCryptoSuiteToName(expected_cipher_suite))),
+        WaitUntil(
+            [&] {
+              auto report = caller()->NewGetStats(run_loop());
+              if (!report) {
+                return std::string();
+              }
+              auto transport_stats =
+                  report->GetStatsOfType<RTCTransportStats>();
+              if (transport_stats.empty()) {
+                return std::string();
+              }
+              return *transport_stats[0]->srtp_cipher;
+            },
+            ::testing::Eq(SrtpCryptoSuiteToName(expected_cipher_suite))),
         IsRtcOk());
   }
 
@@ -1886,25 +1933,37 @@ class PeerConnectionIntegrationBaseTest : public ::testing::Test {
                                          bool remote_gcm_enabled,
                                          bool aes_ctr_enabled,
                                          int expected_cipher_suite) {
-    PeerConnectionFactory::Options caller_options;
-    caller_options.crypto_options.srtp.enable_gcm_crypto_suites =
-        local_gcm_enabled;
-    caller_options.crypto_options.srtp.enable_aes128_sha1_80_crypto_cipher =
-        aes_ctr_enabled;
-    PeerConnectionFactory::Options callee_options;
-    callee_options.crypto_options.srtp.enable_gcm_crypto_suites =
-        remote_gcm_enabled;
-    callee_options.crypto_options.srtp.enable_aes128_sha1_80_crypto_cipher =
-        aes_ctr_enabled;
-    TestNegotiatedCipherSuite(caller_options, callee_options,
+    RTCConfiguration caller_config;
+    CryptoOptions caller_crypto;
+    caller_crypto.srtp.enable_gcm_crypto_suites = local_gcm_enabled;
+    caller_crypto.srtp.enable_aes128_sha1_80_crypto_cipher = aes_ctr_enabled;
+    caller_config.crypto_options = caller_crypto;
+    RTCConfiguration callee_config;
+    CryptoOptions callee_crypto;
+    callee_crypto.srtp.enable_gcm_crypto_suites = remote_gcm_enabled;
+    callee_crypto.srtp.enable_aes128_sha1_80_crypto_cipher = aes_ctr_enabled;
+    callee_config.crypto_options = callee_crypto;
+    TestNegotiatedCipherSuite(caller_config, callee_config,
                               expected_cipher_suite);
   }
 
  protected:
+  void OverrideLoggingLevelForTest(LoggingSeverity new_severity);
+
+  test::RunLoop& run_loop() { return run_loop_; }
+
   SdpSemantics sdp_semantics_;
+  const Environment env_;
 
  private:
-  AutoThread main_thread_;  // Used as the signal thread by most tests.
+  // Support for optionally changing the default logging level for the duration
+  // of the test. Scoped wider than other member variables to also affect
+  // logging that's done in destructors.
+  class ScopedSetLoggingLevel;
+  std::unique_ptr<ScopedSetLoggingLevel> overridden_logging_level_;
+
+  // Used as the signal thread by most tests.
+  test::RunLoop run_loop_;
   // `ss_` is used by `network_thread_` so it must be destroyed later.
   std::unique_ptr<VirtualSocketServer> ss_;
   std::unique_ptr<FirewallSocketServer> fss_;

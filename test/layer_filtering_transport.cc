@@ -10,13 +10,21 @@
 
 #include "test/layer_filtering_transport.h"
 
-#include <string.h>
-
 #include <algorithm>
+#include <cstdint>
+#include <map>
 #include <memory>
 #include <utility>
 
-#include "api/rtp_headers.h"
+#include "api/array_view.h"
+#include "api/call/transport.h"
+#include "api/environment/environment.h"
+#include "api/media_types.h"
+#include "api/rtp_parameters.h"
+#include "api/task_queue/task_queue_base.h"
+#include "api/video/video_codec_type.h"
+#include "call/call.h"
+#include "call/simulated_packet_receiver.h"
 #include "modules/rtp_rtcp/include/rtp_rtcp_defines.h"
 #include "modules/rtp_rtcp/source/create_video_rtp_depacketizer.h"
 #include "modules/rtp_rtcp/source/rtp_video_header.h"
@@ -25,11 +33,13 @@
 #include "modules/video_coding/codecs/vp8/include/vp8_globals.h"
 #include "modules/video_coding/codecs/vp9/include/vp9_globals.h"
 #include "rtc_base/checks.h"
+#include "test/direct_transport.h"
 
 namespace webrtc {
 namespace test {
 
 LayerFilteringTransport::LayerFilteringTransport(
+    const Environment& env,
     TaskQueueBase* task_queue,
     std::unique_ptr<SimulatedPacketReceiverInterface> pipe,
     Call* send_call,
@@ -42,7 +52,8 @@ LayerFilteringTransport::LayerFilteringTransport(
     uint32_t ssrc_to_filter_max,
     ArrayView<const RtpExtension> audio_extensions,
     ArrayView<const RtpExtension> video_extensions)
-    : DirectTransport(task_queue,
+    : DirectTransport(env,
+                      task_queue,
                       std::move(pipe),
                       send_call,
                       payload_type_map,
@@ -59,6 +70,7 @@ LayerFilteringTransport::LayerFilteringTransport(
       ssrc_to_filter_max_(ssrc_to_filter_max) {}
 
 LayerFilteringTransport::LayerFilteringTransport(
+    const Environment& env,
     TaskQueueBase* task_queue,
     std::unique_ptr<SimulatedPacketReceiverInterface> pipe,
     Call* send_call,
@@ -69,7 +81,8 @@ LayerFilteringTransport::LayerFilteringTransport(
     const std::map<uint8_t, MediaType>& payload_type_map,
     ArrayView<const RtpExtension> audio_extensions,
     ArrayView<const RtpExtension> video_extensions)
-    : LayerFilteringTransport(task_queue,
+    : LayerFilteringTransport(env,
+                              task_queue,
                               std::move(pipe),
                               send_call,
                               vp8_video_payload_type,

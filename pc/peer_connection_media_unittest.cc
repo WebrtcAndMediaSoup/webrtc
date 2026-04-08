@@ -12,7 +12,6 @@
 // PeerConnection and the underlying media engine, as well as tests that check
 // the media-related aspects of SDP.
 
-#include <algorithm>
 #include <functional>
 #include <iterator>
 #include <memory>
@@ -24,6 +23,7 @@
 #include <vector>
 
 #include "absl/algorithm/container.h"
+#include "api/create_modular_peer_connection_factory.h"
 #include "api/environment/environment_factory.h"
 #include "api/jsep.h"
 #include "api/media_types.h"
@@ -44,7 +44,6 @@
 #include "p2p/base/p2p_constants.h"
 #include "p2p/base/transport_info.h"
 #include "p2p/test/fake_port_allocator.h"
-#include "pc/channel_interface.h"
 #include "pc/media_session.h"
 #include "pc/peer_connection_wrapper.h"
 #include "pc/rtp_media_utils.h"
@@ -88,13 +87,13 @@ RtpTransceiver* RtpTransceiverInternal(
 MediaSendChannelInterface* SendChannelInternal(
     scoped_refptr<RtpTransceiverInterface> transceiver) {
   auto transceiver_internal = RtpTransceiverInternal(transceiver);
-  return transceiver_internal->channel()->media_send_channel();
+  return transceiver_internal->media_send_channel();
 }
 
 MediaReceiveChannelInterface* ReceiveChannelInternal(
     scoped_refptr<RtpTransceiverInterface> transceiver) {
   auto transceiver_internal = RtpTransceiverInternal(transceiver);
-  return transceiver_internal->channel()->media_receive_channel();
+  return transceiver_internal->media_receive_channel();
 }
 
 FakeVideoMediaSendChannel* VideoMediaSendChannel(
@@ -387,7 +386,8 @@ TEST_F(PeerConnectionMediaTestPlanB, SimulcastOffer) {
   auto caller_video_track = caller->AddVideoTrack("v");
   RTCOfferAnswerOptions options;
   options.num_simulcast_layers = 3;
-  auto offer = caller->CreateOffer(options);
+  std::unique_ptr<SessionDescriptionInterface> offer =
+      caller->CreateOffer(options);
   auto* description =
       GetFirstMediaContent(offer->description(), MediaType::VIDEO)
           ->media_description();
@@ -408,13 +408,14 @@ TEST_F(PeerConnectionMediaTestPlanB, SimulcastOffer) {
 TEST_F(PeerConnectionMediaTestPlanB, SimulcastAnswer) {
   auto caller = CreatePeerConnection();
   caller->AddVideoTrack("v0");
-  auto offer = caller->CreateOffer();
+  std::unique_ptr<SessionDescriptionInterface> offer = caller->CreateOffer();
   auto callee = CreatePeerConnection();
   auto callee_video_track = callee->AddVideoTrack("v1");
   ASSERT_TRUE(callee->SetRemoteDescription(std::move(offer)));
   RTCOfferAnswerOptions options;
   options.num_simulcast_layers = 3;
-  auto answer = callee->CreateAnswer(options);
+  std::unique_ptr<SessionDescriptionInterface> answer =
+      callee->CreateAnswer(options);
   auto* description =
       GetFirstMediaContent(answer->description(), MediaType::VIDEO)
           ->media_description();
@@ -551,7 +552,7 @@ TEST_P(PeerConnectionMediaTest,
   auto caller = CreatePeerConnectionWithAudioVideo();
   auto callee = CreatePeerConnection();
   ASSERT_TRUE(callee->SetRemoteDescription(caller->CreateOfferAndSetAsLocal()));
-  auto answer = callee->CreateAnswer();
+  std::unique_ptr<SessionDescriptionInterface> answer = callee->CreateAnswer();
 
   const auto* audio_content = GetFirstAudioContent(answer->description());
   ASSERT_TRUE(audio_content);
@@ -574,7 +575,8 @@ TEST_P(PeerConnectionMediaTest, RawPacketizationNotSetInOffer) {
   caller_fake_engine->SetVideoCodecs(fake_codecs);
 
   auto caller = CreatePeerConnectionWithVideo(std::move(caller_fake_engine));
-  auto offer = caller->CreateOfferAndSetAsLocal();
+  std::unique_ptr<SessionDescriptionInterface> offer =
+      caller->CreateOfferAndSetAsLocal();
   auto* offer_description =
       GetFirstVideoContentDescription(offer->description());
   for (const auto& codec : offer_description->codecs()) {
@@ -600,7 +602,8 @@ TEST_P(PeerConnectionMediaTest, RawPacketizationSetInOfferAndAnswer) {
   options.raw_packetization_for_video = true;
 
   auto caller = CreatePeerConnectionWithVideo(std::move(caller_fake_engine));
-  auto offer = caller->CreateOfferAndSetAsLocal(options);
+  std::unique_ptr<SessionDescriptionInterface> offer =
+      caller->CreateOfferAndSetAsLocal(options);
   auto* offer_description =
       GetFirstVideoContentDescription(offer->description());
   for (const auto& codec : offer_description->codecs()) {
@@ -611,7 +614,8 @@ TEST_P(PeerConnectionMediaTest, RawPacketizationSetInOfferAndAnswer) {
 
   auto callee = CreatePeerConnectionWithVideo(std::move(callee_fake_engine));
   ASSERT_TRUE(callee->SetRemoteDescription(std::move(offer)));
-  auto answer = callee->CreateAnswerAndSetAsLocal(options);
+  std::unique_ptr<SessionDescriptionInterface> answer =
+      callee->CreateAnswerAndSetAsLocal(options);
   auto* answer_description =
       GetFirstVideoContentDescription(answer->description());
   for (const auto& codec : answer_description->codecs()) {
@@ -644,11 +648,13 @@ TEST_P(PeerConnectionMediaTest,
   callee_options.raw_packetization_for_video = true;
 
   auto caller = CreatePeerConnectionWithVideo(std::move(caller_fake_engine));
-  auto offer = caller->CreateOfferAndSetAsLocal(caller_options);
+  std::unique_ptr<SessionDescriptionInterface> offer =
+      caller->CreateOfferAndSetAsLocal(caller_options);
 
   auto callee = CreatePeerConnectionWithVideo(std::move(callee_fake_engine));
   ASSERT_TRUE(callee->SetRemoteDescription(std::move(offer)));
-  auto answer = callee->CreateAnswerAndSetAsLocal(callee_options);
+  std::unique_ptr<SessionDescriptionInterface> answer =
+      callee->CreateAnswerAndSetAsLocal(callee_options);
 
   auto* answer_description =
       GetFirstVideoContentDescription(answer->description());
@@ -688,7 +694,8 @@ TEST_P(PeerConnectionMediaOfferDirectionTest, VerifyDirection) {
 
   RTCOfferAnswerOptions options;
   options.offer_to_receive_audio = offer_to_receive_;
-  auto offer = caller->CreateOffer(options);
+  std::unique_ptr<SessionDescriptionInterface> offer =
+      caller->CreateOffer(options);
 
   auto* content = GetFirstMediaContent(offer->description(), MediaType::AUDIO);
   if (expected_direction_ == RtpTransceiverDirection::kInactive) {
@@ -744,7 +751,7 @@ TEST_P(PeerConnectionMediaAnswerDirectionTest, VerifyDirection) {
   caller->AddAudioTrack("a");
 
   // Create the offer with an audio section and set its direction.
-  auto offer = caller->CreateOffer();
+  std::unique_ptr<SessionDescriptionInterface> offer = caller->CreateOffer();
   GetFirstAudioContentDescription(offer->description())
       ->set_direction(offer_direction_);
 
@@ -757,7 +764,8 @@ TEST_P(PeerConnectionMediaAnswerDirectionTest, VerifyDirection) {
   // Create the answer according to the test parameters.
   RTCOfferAnswerOptions options;
   options.offer_to_receive_audio = offer_to_receive_;
-  auto answer = callee->CreateAnswer(options);
+  std::unique_ptr<SessionDescriptionInterface> answer =
+      callee->CreateAnswer(options);
 
   // The expected direction in the answer is the intersection of each side's
   // capability to send/recv media.
@@ -794,7 +802,7 @@ TEST_P(PeerConnectionMediaAnswerDirectionTest, VerifyRejected) {
   caller->AddAudioTrack("a");
 
   // Create the offer with an audio section and set its direction.
-  auto offer = caller->CreateOffer();
+  std::unique_ptr<SessionDescriptionInterface> offer = caller->CreateOffer();
   GetFirstAudioContentDescription(offer->description())
       ->set_direction(offer_direction_);
 
@@ -807,7 +815,8 @@ TEST_P(PeerConnectionMediaAnswerDirectionTest, VerifyRejected) {
   // Create the answer according to the test parameters.
   RTCOfferAnswerOptions options;
   options.offer_to_receive_audio = offer_to_receive_;
-  auto answer = callee->CreateAnswer(options);
+  std::unique_ptr<SessionDescriptionInterface> answer =
+      callee->CreateAnswer(options);
 
   // The media section is rejected if and only if offer_to_receive is explicitly
   // set to 0 and there is no media to send.
@@ -834,7 +843,8 @@ TEST_P(PeerConnectionMediaTest, OfferHasDifferentDirectionForAudioVideo) {
   RTCOfferAnswerOptions options;
   options.offer_to_receive_audio = 1;
   options.offer_to_receive_video = 0;
-  auto offer = caller->CreateOffer(options);
+  std::unique_ptr<SessionDescriptionInterface> offer =
+      caller->CreateOffer(options);
 
   EXPECT_EQ(RtpTransceiverDirection::kRecvOnly,
             GetMediaContentDirection(offer.get(), MediaType::AUDIO));
@@ -858,7 +868,8 @@ TEST_P(PeerConnectionMediaTest, AnswerHasDifferentDirectionsForAudioVideo) {
   RTCOfferAnswerOptions options;
   options.offer_to_receive_audio = 1;
   options.offer_to_receive_video = 0;
-  auto answer = callee->CreateAnswer(options);
+  std::unique_ptr<SessionDescriptionInterface> answer =
+      callee->CreateAnswer(options);
 
   EXPECT_EQ(RtpTransceiverDirection::kRecvOnly,
             GetMediaContentDirection(answer.get(), MediaType::AUDIO));
@@ -919,7 +930,8 @@ TEST_P(PeerConnectionMediaTest,
 
   RTCOfferAnswerOptions options;
   options.voice_activity_detection = false;
-  auto offer = caller->CreateOffer(options);
+  std::unique_ptr<SessionDescriptionInterface> offer =
+      caller->CreateOffer(options);
 
   EXPECT_FALSE(HasAnyComfortNoiseCodecs(offer->description()));
 }
@@ -932,7 +944,8 @@ TEST_P(PeerConnectionMediaTest,
 
   RTCOfferAnswerOptions options;
   options.voice_activity_detection = true;
-  auto offer = caller->CreateOffer(options);
+  std::unique_ptr<SessionDescriptionInterface> offer =
+      caller->CreateOffer(options);
 
   EXPECT_TRUE(HasAnyComfortNoiseCodecs(offer->description()));
 }
@@ -950,7 +963,8 @@ TEST_P(PeerConnectionMediaTest,
 
   RTCOfferAnswerOptions options;
   options.voice_activity_detection = true;
-  auto answer = callee->CreateAnswer(options);
+  std::unique_ptr<SessionDescriptionInterface> answer =
+      callee->CreateAnswer(options);
 
   EXPECT_FALSE(HasAnyComfortNoiseCodecs(answer->description()));
 }
@@ -971,7 +985,8 @@ TEST_P(PeerConnectionMediaTest,
 
   RTCOfferAnswerOptions options;
   options.voice_activity_detection = false;
-  auto answer = callee->CreateAnswer(options);
+  std::unique_ptr<SessionDescriptionInterface> answer =
+      callee->CreateAnswer(options);
 
   EXPECT_FALSE(HasAnyComfortNoiseCodecs(answer->description()));
 }
@@ -1004,7 +1019,7 @@ TEST_P(PeerConnectionMediaInvalidMediaTest, FailToSetRemoteAnswer) {
 
   ASSERT_TRUE(callee->SetRemoteDescription(caller->CreateOfferAndSetAsLocal()));
 
-  auto answer = callee->CreateAnswer();
+  std::unique_ptr<SessionDescriptionInterface> answer = callee->CreateAnswer();
   mutator_(answer->description());
 
   std::string error;
@@ -1018,7 +1033,7 @@ TEST_P(PeerConnectionMediaInvalidMediaTest, FailToSetLocalAnswer) {
 
   ASSERT_TRUE(callee->SetRemoteDescription(caller->CreateOfferAndSetAsLocal()));
 
-  auto answer = callee->CreateAnswer();
+  std::unique_ptr<SessionDescriptionInterface> answer = callee->CreateAnswer();
   mutator_(answer->description());
 
   std::string error;
@@ -1029,7 +1044,7 @@ TEST_P(PeerConnectionMediaInvalidMediaTest, FailToSetLocalAnswer) {
 void RemoveVideoContentAndUnbundle(SessionDescription* desc) {
   // Removing BUNDLE is easier than removing the content in there.
   desc->RemoveGroupByName("BUNDLE");
-  auto content_name = GetFirstVideoContent(desc)->mid();
+  std::string content_name = GetFirstVideoContent(desc)->mid();
   desc->RemoveContentByName(content_name);
   desc->RemoveTransportInfoByName(content_name);
 }
@@ -1049,7 +1064,7 @@ void ReverseMediaContent(SessionDescription* desc) {
 }
 
 void ChangeMediaTypeAudioToVideo(SessionDescription* desc) {
-  auto audio_mid = GetFirstAudioContent(desc)->mid();
+  std::string audio_mid = GetFirstAudioContent(desc)->mid();
   desc->RemoveContentByName(audio_mid);
   auto* video_content = GetFirstVideoContent(desc);
   desc->AddContent(audio_mid, video_content->type,
@@ -1151,12 +1166,12 @@ TEST_P(PeerConnectionMediaTest, AnswerHasSameMidsAsOffer) {
   auto caller = CreatePeerConnectionWithAudioVideo();
   auto callee = CreatePeerConnectionWithAudioVideo();
 
-  auto offer = caller->CreateOffer();
+  std::unique_ptr<SessionDescriptionInterface> offer = caller->CreateOffer();
   RenameContent(offer->description(), MediaType::AUDIO, kAudioMid);
   RenameContent(offer->description(), MediaType::VIDEO, kVideoMid);
   ASSERT_TRUE(callee->SetRemoteDescription(std::move(offer)));
 
-  auto answer = callee->CreateAnswer();
+  std::unique_ptr<SessionDescriptionInterface> answer = callee->CreateAnswer();
   EXPECT_EQ(kAudioMid, GetFirstAudioContent(answer->description())->mid());
   EXPECT_EQ(kVideoMid, GetFirstVideoContent(answer->description())->mid());
 }
@@ -1170,7 +1185,7 @@ TEST_P(PeerConnectionMediaTest, ReOfferHasSameMidsAsFirstOffer) {
   auto caller = CreatePeerConnectionWithAudioVideo();
   auto callee = CreatePeerConnectionWithAudioVideo();
 
-  auto offer = caller->CreateOffer();
+  std::unique_ptr<SessionDescriptionInterface> offer = caller->CreateOffer();
   RenameContent(offer->description(), MediaType::AUDIO, kAudioMid);
   RenameContent(offer->description(), MediaType::VIDEO, kVideoMid);
   ASSERT_TRUE(callee->SetRemoteDescription(std::move(offer)));
@@ -1187,7 +1202,7 @@ TEST_P(PeerConnectionMediaTest, SetRemoteDescriptionFailsWithDuplicateMids) {
   auto caller = CreatePeerConnectionWithAudioVideo();
   auto callee = CreatePeerConnectionWithAudioVideo();
 
-  auto offer = caller->CreateOffer();
+  std::unique_ptr<SessionDescriptionInterface> offer = caller->CreateOffer();
   RenameContent(offer->description(), MediaType::AUDIO, "same");
   RenameContent(offer->description(), MediaType::VIDEO, "same");
 
@@ -1221,9 +1236,11 @@ TEST_P(PeerConnectionMediaTest, RedFmtpPayloadTypeReassigned) {
   auto callee = CreatePeerConnectionWithAudio(std::move(callee_fake_engine));
 
   // Offer from the caller establishes 100 as the "foo" payload type.
-  auto offer = caller->CreateOfferAndSetAsLocal();
+  std::unique_ptr<SessionDescriptionInterface> offer =
+      caller->CreateOfferAndSetAsLocal();
   callee->SetRemoteDescription(std::move(offer));
-  auto answer = callee->CreateAnswerAndSetAsLocal();
+  std::unique_ptr<SessionDescriptionInterface> answer =
+      callee->CreateAnswerAndSetAsLocal();
   auto answer_description =
       GetFirstAudioContentDescription(answer->description());
   ASSERT_EQ(1u, answer_description->codecs().size());
@@ -1267,9 +1284,11 @@ TEST_P(PeerConnectionMediaTest, RedFmtpPayloadTypeNoFmtpMatchNoFmtp) {
 
   // Offer from the caller establishes 100 as the "foo" payload type.
   // Red (without fmtp) is negotiated.
-  auto offer = caller->CreateOfferAndSetAsLocal();
+  std::unique_ptr<SessionDescriptionInterface> offer =
+      caller->CreateOfferAndSetAsLocal();
   callee->SetRemoteDescription(std::move(offer));
-  auto answer = callee->CreateAnswerAndSetAsLocal();
+  std::unique_ptr<SessionDescriptionInterface> answer =
+      callee->CreateAnswerAndSetAsLocal();
   auto answer_description =
       GetFirstAudioContentDescription(answer->description());
   ASSERT_EQ(2u, answer_description->codecs().size());
@@ -1313,9 +1332,11 @@ TEST_P(PeerConnectionMediaTest, RedFmtpPayloadTypeNoFmtpNoMatchFmtp) {
 
   // Offer from the caller establishes 100 as the "foo" payload type.
   // It should not negotiate RED.
-  auto offer = caller->CreateOfferAndSetAsLocal();
+  std::unique_ptr<SessionDescriptionInterface> offer =
+      caller->CreateOfferAndSetAsLocal();
   callee->SetRemoteDescription(std::move(offer));
-  auto answer = callee->CreateAnswerAndSetAsLocal();
+  std::unique_ptr<SessionDescriptionInterface> answer =
+      callee->CreateAnswerAndSetAsLocal();
   auto answer_description =
       GetFirstAudioContentDescription(answer->description());
   ASSERT_EQ(1u, answer_description->codecs().size());
@@ -1365,9 +1386,11 @@ TEST_P(PeerConnectionMediaTest, RedFmtpPayloadTypeMustMatchBaseCodecs) {
 
   // Offer from the caller establishes 100 as the "foo" payload type.
   // It should not negotiate RED since RED is associated with foo, not bar.
-  auto offer = caller->CreateOfferAndSetAsLocal();
+  std::unique_ptr<SessionDescriptionInterface> offer =
+      caller->CreateOfferAndSetAsLocal();
   callee->SetRemoteDescription(std::move(offer));
-  auto answer = callee->CreateAnswerAndSetAsLocal();
+  std::unique_ptr<SessionDescriptionInterface> answer =
+      callee->CreateAnswerAndSetAsLocal();
   auto answer_description =
       GetFirstAudioContentDescription(answer->description());
   ASSERT_EQ(1u, answer_description->codecs().size());
@@ -1401,9 +1424,11 @@ TEST_P(PeerConnectionMediaTest, RedFmtpPayloadMixed) {
   auto callee = CreatePeerConnectionWithAudio(std::move(callee_fake_engine));
 
   // Offer from the caller establishes 100 as the "foo" payload type.
-  auto offer = caller->CreateOfferAndSetAsLocal();
+  std::unique_ptr<SessionDescriptionInterface> offer =
+      caller->CreateOfferAndSetAsLocal();
   callee->SetRemoteDescription(std::move(offer));
-  auto answer = callee->CreateAnswerAndSetAsLocal();
+  std::unique_ptr<SessionDescriptionInterface> answer =
+      callee->CreateAnswerAndSetAsLocal();
   auto answer_description =
       GetFirstAudioContentDescription(answer->description());
   // RED is not negotiated.
@@ -1436,9 +1461,11 @@ TEST_P(PeerConnectionMediaTest, RedFmtpPayloadDifferentRedundancy) {
   auto callee = CreatePeerConnectionWithAudio(std::move(callee_fake_engine));
 
   // Offer from the caller establishes 100 as the "foo" payload type.
-  auto offer = caller->CreateOfferAndSetAsLocal();
+  std::unique_ptr<SessionDescriptionInterface> offer =
+      caller->CreateOfferAndSetAsLocal();
   callee->SetRemoteDescription(std::move(offer));
-  auto answer = callee->CreateAnswerAndSetAsLocal();
+  std::unique_ptr<SessionDescriptionInterface> answer =
+      callee->CreateAnswerAndSetAsLocal();
   auto answer_description =
       GetFirstAudioContentDescription(answer->description());
   // RED is negotiated.
@@ -1549,13 +1576,11 @@ TEST_F(PeerConnectionMediaTestUnifiedPlan,
   auto codecs =
       caller->pc_factory()->GetRtpSenderCapabilities(MediaType::AUDIO).codecs;
   auto codecs_only_rtx_red_fec = codecs;
-  auto it = std::remove_if(
-      codecs_only_rtx_red_fec.begin(), codecs_only_rtx_red_fec.end(),
-      [](const RtpCodecCapability& codec) {
+  std::erase_if(
+      codecs_only_rtx_red_fec, [](const RtpCodecCapability& codec) {
         return !(codec.name == kRtxCodecName || codec.name == kRedCodecName ||
                  codec.name == kUlpfecCodecName);
       });
-  codecs_only_rtx_red_fec.erase(it, codecs_only_rtx_red_fec.end());
   ASSERT_THAT(codecs_only_rtx_red_fec.size(), Gt(0));
   auto result = transceiver->SetCodecPreferences(codecs_only_rtx_red_fec);
   EXPECT_EQ(RTCErrorType::INVALID_MODIFICATION, result.type());
@@ -1571,7 +1596,7 @@ TEST_F(PeerConnectionMediaTestUnifiedPlan, SetCodecPreferencesAllAudioCodecs) {
 
   // Normal case, set all capabilities as preferences
   EXPECT_TRUE(audio_transceiver->SetCodecPreferences(sender_audio_codecs).ok());
-  auto offer = caller->CreateOffer();
+  std::unique_ptr<SessionDescriptionInterface> offer = caller->CreateOffer();
   auto codecs =
       offer->description()->contents()[0].media_description()->codecs();
   EXPECT_TRUE(CompareCodecs(sender_audio_codecs, codecs));
@@ -1589,7 +1614,7 @@ TEST_F(PeerConnectionMediaTestUnifiedPlan,
 
   // Normal case, reset codec preferences
   EXPECT_TRUE(audio_transceiver->SetCodecPreferences(empty_codecs).ok());
-  auto offer = caller->CreateOffer();
+  std::unique_ptr<SessionDescriptionInterface> offer = caller->CreateOffer();
   auto codecs =
       offer->description()->contents()[0].media_description()->codecs();
   EXPECT_TRUE(CompareCodecs(sender_audio_codecs, codecs));
@@ -1627,13 +1652,11 @@ TEST_F(PeerConnectionMediaTestUnifiedPlan,
   auto codecs =
       caller->pc_factory()->GetRtpSenderCapabilities(MediaType::VIDEO).codecs;
   auto codecs_only_rtx_red_fec = codecs;
-  auto it = std::remove_if(
-      codecs_only_rtx_red_fec.begin(), codecs_only_rtx_red_fec.end(),
-      [](const RtpCodecCapability& codec) {
+  std::erase_if(
+      codecs_only_rtx_red_fec, [](const RtpCodecCapability& codec) {
         return !(codec.name == kRtxCodecName || codec.name == kRedCodecName ||
                  codec.name == kUlpfecCodecName);
       });
-  codecs_only_rtx_red_fec.erase(it, codecs_only_rtx_red_fec.end());
 
   auto result = transceiver->SetCodecPreferences(codecs_only_rtx_red_fec);
   EXPECT_EQ(RTCErrorType::INVALID_MODIFICATION, result.type());
@@ -1649,7 +1672,7 @@ TEST_F(PeerConnectionMediaTestUnifiedPlan, SetCodecPreferencesAllVideoCodecs) {
 
   // Normal case, setting preferences to normal capabilities
   EXPECT_TRUE(video_transceiver->SetCodecPreferences(sender_video_codecs).ok());
-  auto offer = caller->CreateOffer();
+  std::unique_ptr<SessionDescriptionInterface> offer = caller->CreateOffer();
   auto codecs =
       offer->description()->contents()[0].media_description()->codecs();
   EXPECT_TRUE(CompareCodecs(sender_video_codecs, codecs));
@@ -1668,7 +1691,7 @@ TEST_F(PeerConnectionMediaTestUnifiedPlan,
 
   // Normal case, resetting preferences with empty list of codecs
   EXPECT_TRUE(video_transceiver->SetCodecPreferences(empty_codecs).ok());
-  auto offer = caller->CreateOffer();
+  std::unique_ptr<SessionDescriptionInterface> offer = caller->CreateOffer();
   auto codecs =
       offer->description()->contents()[0].media_description()->codecs();
   EXPECT_TRUE(CompareCodecs(sender_video_codecs, codecs));
@@ -1692,7 +1715,7 @@ TEST_F(PeerConnectionMediaTestUnifiedPlan,
   duplicate_codec.push_back(duplicate_codec.front());
 
   EXPECT_TRUE(video_transceiver->SetCodecPreferences(duplicate_codec).ok());
-  auto offer = caller->CreateOffer();
+  std::unique_ptr<SessionDescriptionInterface> offer = caller->CreateOffer();
   auto codecs =
       offer->description()->contents()[0].media_description()->codecs();
   EXPECT_TRUE(CompareCodecs(single_codec, codecs));
@@ -1720,18 +1743,15 @@ TEST_F(PeerConnectionMediaTestUnifiedPlan, SetCodecPreferencesVideoWithRtx) {
 
   // Check that RTX codec is properly added
   auto video_codecs_vpx_rtx = sender_video_codecs;
-  auto it = std::remove_if(
-      video_codecs_vpx_rtx.begin(), video_codecs_vpx_rtx.end(),
-      [](const RtpCodecCapability& codec) {
-        return codec.name != kRtxCodecName && codec.name != kVp8CodecName &&
-               codec.name != kVp9CodecName;
-      });
-  video_codecs_vpx_rtx.erase(it, video_codecs_vpx_rtx.end());
+  std::erase_if(video_codecs_vpx_rtx, [](const RtpCodecCapability& codec) {
+    return codec.name != kRtxCodecName && codec.name != kVp8CodecName &&
+           codec.name != kVp9CodecName;
+  });
   absl::c_reverse(video_codecs_vpx_rtx);
   EXPECT_EQ(video_codecs_vpx_rtx.size(), 3u);  // VP8, VP9, RTX
   EXPECT_TRUE(
       video_transceiver->SetCodecPreferences(video_codecs_vpx_rtx).ok());
-  auto offer = caller->CreateOffer();
+  std::unique_ptr<SessionDescriptionInterface> offer = caller->CreateOffer();
   auto codecs =
       offer->description()->contents()[0].media_description()->codecs();
 
@@ -1765,16 +1785,14 @@ TEST_F(PeerConnectionMediaTestUnifiedPlan,
   auto send_transceiver = caller->pc()->GetTransceivers().front();
 
   auto video_codecs_vpx = video_codecs;
-  auto it = std::remove_if(video_codecs_vpx.begin(), video_codecs_vpx.end(),
-                           [](const RtpCodecCapability& codec) {
-                             return codec.name != kVp8CodecName &&
-                                    codec.name != kVp9CodecName;
-                           });
-  video_codecs_vpx.erase(it, video_codecs_vpx.end());
+  std::erase_if(video_codecs_vpx, [](const RtpCodecCapability& codec) {
+    return codec.name != kVp8CodecName && codec.name != kVp9CodecName;
+  });
   EXPECT_EQ(video_codecs_vpx.size(), 2u);  // VP8, VP9
   EXPECT_TRUE(send_transceiver->SetCodecPreferences(video_codecs_vpx).ok());
 
-  auto offer = caller->CreateOfferAndSetAsLocal();
+  std::unique_ptr<SessionDescriptionInterface> offer =
+      caller->CreateOfferAndSetAsLocal();
   auto codecs =
       offer->description()->contents()[0].media_description()->codecs();
 
@@ -1785,17 +1803,15 @@ TEST_F(PeerConnectionMediaTestUnifiedPlan,
 
   auto recv_transceiver = callee->pc()->GetTransceivers().front();
   auto video_codecs_vp8_rtx = video_codecs;
-  it = std::remove_if(video_codecs_vp8_rtx.begin(), video_codecs_vp8_rtx.end(),
-                      [](const RtpCodecCapability& codec) {
-                        bool r = codec.name != kVp8CodecName &&
-                                 codec.name != kRtxCodecName;
-                        return r;
-                      });
-  video_codecs_vp8_rtx.erase(it, video_codecs_vp8_rtx.end());
+  std::erase_if(video_codecs_vp8_rtx, [](const RtpCodecCapability& codec) {
+    bool r = codec.name != kVp8CodecName && codec.name != kRtxCodecName;
+    return r;
+  });
   EXPECT_EQ(video_codecs_vp8_rtx.size(), 2u);  // VP8, RTX
   recv_transceiver->SetCodecPreferences(video_codecs_vp8_rtx);
 
-  auto answer = callee->CreateAnswerAndSetAsLocal();
+  std::unique_ptr<SessionDescriptionInterface> answer =
+      callee->CreateAnswerAndSetAsLocal();
 
   auto recv_codecs =
       answer->description()->contents()[0].media_description()->codecs();
@@ -1828,19 +1844,17 @@ TEST_F(PeerConnectionMediaTestUnifiedPlan,
   auto send_transceiver = caller->pc()->GetTransceivers().front();
 
   auto video_codecs_vpx = video_codecs;
-  auto it = std::remove_if(video_codecs_vpx.begin(), video_codecs_vpx.end(),
-                           [](const RtpCodecCapability& codec) {
-                             return codec.name != kVp8CodecName &&
-                                    codec.name != kVp9CodecName;
-                           });
-  video_codecs_vpx.erase(it, video_codecs_vpx.end());
+  std::erase_if(video_codecs_vpx, [](const RtpCodecCapability& codec) {
+    return codec.name != kVp8CodecName && codec.name != kVp9CodecName;
+  });
   EXPECT_EQ(video_codecs_vpx.size(), 2u);  // VP8, VP9
   EXPECT_TRUE(send_transceiver->SetCodecPreferences(video_codecs_vpx).ok());
 
   auto video_codecs_vpx_reverse = video_codecs_vpx;
   absl::c_reverse(video_codecs_vpx_reverse);
 
-  auto offer = caller->CreateOfferAndSetAsLocal();
+  std::unique_ptr<SessionDescriptionInterface> offer =
+      caller->CreateOfferAndSetAsLocal();
   auto codecs =
       offer->description()->contents()[0].media_description()->codecs();
   EXPECT_EQ(codecs.size(), 2u);  // VP9, VP8
@@ -1851,7 +1865,8 @@ TEST_F(PeerConnectionMediaTestUnifiedPlan,
   auto recv_transceiver = callee->pc()->GetTransceivers().front();
   recv_transceiver->SetCodecPreferences(video_codecs_vpx_reverse);
 
-  auto answer = callee->CreateAnswerAndSetAsLocal();
+  std::unique_ptr<SessionDescriptionInterface> answer =
+      callee->CreateAnswerAndSetAsLocal();
 
   auto recv_codecs =
       answer->description()->contents()[0].media_description()->codecs();
@@ -1866,7 +1881,8 @@ TEST_F(PeerConnectionMediaTestUnifiedPlan,
   auto caller = CreatePeerConnectionWithAudio(std::move(fake_engine));
 
   RTCOfferAnswerOptions options;
-  auto offer = caller->CreateOffer(options);
+  std::unique_ptr<SessionDescriptionInterface> offer =
+      caller->CreateOffer(options);
   EXPECT_TRUE(HasAnyComfortNoiseCodecs(offer->description()));
 
   auto transceiver = caller->pc()->GetTransceivers().front();
@@ -1913,7 +1929,8 @@ TEST_F(PeerConnectionMediaTestUnifiedPlan,
   EXPECT_TRUE(video_transceiver->SetCodecPreferences(capabilities.codecs).ok());
 
   RTCOfferAnswerOptions options;
-  auto offer = caller->CreateOffer(options);
+  std::unique_ptr<SessionDescriptionInterface> offer =
+      caller->CreateOffer(options);
   EXPECT_FALSE(HasPayloadTypeConflict(offer->description()));
   // Sanity check that we got the primary codec and RTX.
   EXPECT_EQ(
@@ -1958,7 +1975,8 @@ TEST_F(PeerConnectionMediaTestUnifiedPlan,
       caller->pc_factory()->GetRtpSenderCapabilities(MediaType::VIDEO);
   EXPECT_TRUE(video_transceiver->SetCodecPreferences(capabilities.codecs).ok());
 
-  auto answer = caller->CreateAnswer(options);
+  std::unique_ptr<SessionDescriptionInterface> answer =
+      caller->CreateAnswer(options);
 
   EXPECT_FALSE(HasPayloadTypeConflict(answer->description()));
   // Sanity check that we got the primary codec and RTX.
@@ -2067,17 +2085,16 @@ TEST_F(PeerConnectionMediaTestUnifiedPlan, SetCodecPreferencesVideoNoRtx) {
                   .ok());
   auto capabilities =
       caller->pc_factory()->GetRtpSenderCapabilities(MediaType::VIDEO);
-  auto it =
-      std::remove_if(capabilities.codecs.begin(), capabilities.codecs.end(),
-                     [](const RtpCodecCapability& codec) {
-                       return codec.name == kRtxCodecName;
-                     });
-  capabilities.codecs.erase(it, capabilities.codecs.end());
+
+  std::erase_if(capabilities.codecs, [](const RtpCodecCapability& codec) {
+    return codec.name == kRtxCodecName;
+  });
   EXPECT_EQ(capabilities.codecs.size(), 2u);
   EXPECT_TRUE(video_transceiver->SetCodecPreferences(capabilities.codecs).ok());
 
   RTCOfferAnswerOptions options;
-  auto offer = caller->CreateOffer(options);
+  std::unique_ptr<SessionDescriptionInterface> offer =
+      caller->CreateOffer(options);
   const auto& content = offer->description()->contents()[0];
   auto& codecs = content.media_description()->codecs();
   ASSERT_EQ(codecs.size(), 2u);

@@ -10,10 +10,9 @@
 
 #include "modules/audio_processing/agc2/noise_level_estimator.h"
 
-#include <stddef.h>
-
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <memory>
 #include <numeric>
 
@@ -81,7 +80,7 @@ class NoiseFloorEstimator : public NoiseLevelEstimator {
   }
   NoiseFloorEstimator(const NoiseFloorEstimator&) = delete;
   NoiseFloorEstimator& operator=(const NoiseFloorEstimator&) = delete;
-  ~NoiseFloorEstimator() = default;
+  ~NoiseFloorEstimator() override = default;
 
   float Analyze(DeinterleavedView<const float> frame) override {
     // Detect sample rate changes.

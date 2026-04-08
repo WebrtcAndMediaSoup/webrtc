@@ -10,21 +10,25 @@
 
 #include "test/testsupport/perf_test.h"
 
-#include <stdio.h>
-
 #include <algorithm>
-#include <fstream>
+#include <cmath>
+#include <cstdio>
+#include <ostream>
 #include <set>
 #include <sstream>
+#include <string>
 #include <vector>
 
 #include "absl/strings/string_view.h"
+#include "api/array_view.h"
 #include "api/numerics/samples_stats_counter.h"
 #include "rtc_base/checks.h"
 #include "rtc_base/strings/string_builder.h"
 #include "rtc_base/synchronization/mutex.h"
+#include "rtc_base/thread_annotations.h"
 #include "test/testsupport/file_utils.h"
 #include "test/testsupport/perf_test_histogram_writer.h"
+#include "test/testsupport/perf_test_result_writer.h"
 
 namespace webrtc {
 namespace test {
@@ -86,9 +90,10 @@ class PlottableCounterPrinter {
                   const SamplesStatsCounter& counter,
                   absl::string_view units) {
     MutexLock lock(&mutex_);
-    plottable_counters_.push_back({std::string(graph_name),
-                                   std::string(trace_name), counter,
-                                   std::string(units)});
+    plottable_counters_.push_back({.graph_name = std::string(graph_name),
+                                   .trace_name = std::string(trace_name),
+                                   .counter = counter,
+                                   .units = std::string(units)});
   }
 
   void Print(const std::vector<std::string>& desired_graphs_raw) const {

@@ -25,7 +25,6 @@
 #include "rtc_base/logging.h"
 #include "rtc_base/thread.h"
 #include "rtc_base/thread_annotations.h"
-#include "rtc_base/time_utils.h"
 #include "system_wrappers/include/metrics.h"
 
 #import "base/RTCLogging.h"
@@ -33,6 +32,7 @@
 #import "components/audio/RTCAudioSession.h"
 #import "components/audio/RTCAudioSessionConfiguration.h"
 #import "components/audio/RTCNativeAudioSessionDelegateAdapter.h"
+#import "helpers/AudioTimeStamp+Nanoseconds.h"
 
 namespace webrtc {
 namespace ios_adm {
@@ -130,9 +130,6 @@ AudioDeviceIOS::AudioDeviceIOS(
 
   audio_session_observer_ =
       [[RTCNativeAudioSessionDelegateAdapter alloc] initWithObserver:this];
-  mach_timebase_info_data_t tinfo;
-  mach_timebase_info(&tinfo);
-  machTickUnitsToNanoseconds_ = (double)tinfo.numer / tinfo.denom;
 }
 
 AudioDeviceIOS::~AudioDeviceIOS() {
@@ -417,8 +414,8 @@ OSStatus AudioDeviceIOS::OnDeliverRecordedData(
   // Get audio timestamp for the audio.
   // The timestamp will not have NTP time epoch, but that will be addressed by
   // the TimeStampAligner in AudioDeviceBuffer::SetRecordedBuffer().
-  SInt64 capture_timestamp_ns =
-      time_stamp->mHostTime * machTickUnitsToNanoseconds_;
+  std::optional<int64_t> capture_timestamp_ns =
+      AudioTimeStampGetNanoseconds(time_stamp);
 
   // Allocate AudioBuffers to be used as storage for the received audio.
   // The AudioBufferList structure works as a placeholder for the
@@ -486,7 +483,7 @@ OSStatus AudioDeviceIOS::OnGetPlayoutData(AudioUnitRenderActionFlags* flags,
   // If so, we have an indication of a glitch in the output audio since the
   // core audio layer will most likely run dry in this state.
   ++num_playout_callbacks_;
-  const int64_t now_time = webrtc::TimeMillis();
+  const int64_t now_time = env_.clock().TimeInMilliseconds();
   if (time_stamp->mSampleTime != num_frames) {
     const int64_t delta_time = now_time - last_playout_time_;
     const int glitch_threshold =
@@ -713,7 +710,8 @@ void AudioDeviceIOS::HandlePlayoutGlitchDetected(uint64_t glitch_duration_ms) {
   // Avoid doing glitch detection for two seconds after a volume change
   // has been detected to reduce the risk of false alarm.
   if (last_output_volume_change_time_ > 0 &&
-      webrtc::TimeSince(last_output_volume_change_time_) < 2000) {
+      env_.clock().TimeInMilliseconds() - last_output_volume_change_time_ <
+          2000) {
     RTCLog(@"Ignoring audio glitch due to recent output volume change.");
     return;
   }
@@ -736,7 +734,7 @@ void AudioDeviceIOS::HandleOutputVolumeChange() {
   RTCLog(@"Output volume change detected.");
   // Store time of this detection so it can be used to defer detection of
   // glitches too close in time to this event.
-  last_output_volume_change_time_ = webrtc::TimeMillis();
+  last_output_volume_change_time_ = env_.clock().TimeInMilliseconds();
 }
 
 void AudioDeviceIOS::UpdateAudioDeviceBuffer() {

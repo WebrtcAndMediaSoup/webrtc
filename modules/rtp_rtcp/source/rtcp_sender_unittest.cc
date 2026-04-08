@@ -54,7 +54,6 @@ namespace {
 using ::testing::_;
 using ::testing::ElementsAre;
 using ::testing::Eq;
-using ::testing::Invoke;
 using ::testing::Property;
 using ::testing::SizeIs;
 
@@ -100,15 +99,18 @@ class RtcpSenderTest : public ::testing::Test {
       : clock_(1335900000),
         env_(CreateEnvironment(&clock_)),
         receive_statistics_(ReceiveStatistics::Create(&clock_)),
-        rtp_rtcp_impl_(env_, GetDefaultRtpRtcpConfig()) {}
+        rtp_rtcp_impl_(
+            ModuleRtpRtcpImpl2::CreateSendModule(env_,
+                                                 GetDefaultRtpRtcpConfig())) {}
 
   RTCPSender::Configuration GetDefaultConfig() {
     RTCPSender::Configuration configuration;
     configuration.audio = false;
     configuration.outgoing_transport = &test_transport_;
-    configuration.rtcp_report_interval = TimeDelta::Millis(1000);
+    configuration.rtcp_report_interval = TimeDelta::Seconds(1);
     configuration.receive_statistics = receive_statistics_.get();
     configuration.local_media_ssrc = kSenderSsrc;
+    configuration.schedule_next_rtcp_send_evaluation = [](TimeDelta) {};
     return configuration;
   }
 
@@ -117,16 +119,15 @@ class RtcpSenderTest : public ::testing::Test {
     RtpRtcpInterface::Configuration result;
     result.audio = config.audio;
     result.outgoing_transport = config.outgoing_transport;
-    result.rtcp_report_interval_ms = config.rtcp_report_interval->ms();
+    result.rtcp_report_interval_ms = config.rtcp_report_interval.ms();
     result.receive_statistics = config.receive_statistics;
     result.local_media_ssrc = config.local_media_ssrc;
     return result;
   }
 
-  std::unique_ptr<RTCPSender> CreateRtcpSender(
-      const RTCPSender::Configuration& config,
-      bool init_timestamps = true) {
-    auto rtcp_sender = std::make_unique<RTCPSender>(env_, config);
+  std::unique_ptr<RTCPSender> CreateRtcpSender(RTCPSender::Configuration config,
+                                               bool init_timestamps = true) {
+    auto rtcp_sender = std::make_unique<RTCPSender>(env_, std::move(config));
     rtcp_sender->SetRemoteSSRC(kRemoteSsrc);
     if (init_timestamps) {
       rtcp_sender->SetTimestampOffset(kStartRtpTimestamp);
@@ -148,7 +149,7 @@ class RtcpSenderTest : public ::testing::Test {
   test::RtcpPacketParser* parser() { return &test_transport_.parser_; }
 
   RTCPSender::FeedbackState feedback_state() {
-    return rtp_rtcp_impl_.GetFeedbackState();
+    return rtp_rtcp_impl_->GetFeedbackState();
   }
 
   AutoThread main_thread_;
@@ -156,7 +157,7 @@ class RtcpSenderTest : public ::testing::Test {
   const Environment env_;
   TestTransport test_transport_;
   std::unique_ptr<ReceiveStatistics> receive_statistics_;
-  ModuleRtpRtcpImpl2 rtp_rtcp_impl_;
+  const std::unique_ptr<ModuleRtpRtcpImpl2> rtp_rtcp_impl_;
 };
 
 TEST_F(RtcpSenderTest, SetRtcpStatus) {
@@ -184,7 +185,7 @@ TEST_F(RtcpSenderTest, SendSr) {
   const uint32_t kOctetCount = 0x23456;
   auto rtcp_sender = CreateRtcpSender(GetDefaultConfig());
   rtcp_sender->SetRTCPStatus(RtcpMode::kReducedSize);
-  RTCPSender::FeedbackState feedback_state = rtp_rtcp_impl_.GetFeedbackState();
+  RTCPSender::FeedbackState feedback_state = rtp_rtcp_impl_->GetFeedbackState();
   rtcp_sender->SetSendingStatus(feedback_state, true);
   feedback_state.packets_sent = kPacketCount;
   feedback_state.media_bytes_sent = kOctetCount;
@@ -209,7 +210,7 @@ TEST_F(RtcpSenderTest, SendConsecutiveSrWithExactSlope) {
   // Make sure clock is not exactly at some milliseconds point.
   clock_.AdvanceTimeMicroseconds(kTimeBetweenSRsUs);
   rtcp_sender->SetRTCPStatus(RtcpMode::kReducedSize);
-  RTCPSender::FeedbackState feedback_state = rtp_rtcp_impl_.GetFeedbackState();
+  RTCPSender::FeedbackState feedback_state = rtp_rtcp_impl_->GetFeedbackState();
   rtcp_sender->SetSendingStatus(feedback_state, true);
   feedback_state.packets_sent = kPacketCount;
   feedback_state.media_bytes_sent = kOctetCount;
@@ -235,12 +236,8 @@ TEST_F(RtcpSenderTest, SendConsecutiveSrWithExactSlope) {
 }
 
 TEST_F(RtcpSenderTest, DoNotSendSrBeforeRtp) {
-  RTCPSender::Configuration config;
-  config.receive_statistics = receive_statistics_.get();
-  config.outgoing_transport = &test_transport_;
-  config.rtcp_report_interval = TimeDelta::Millis(1000);
-  config.local_media_ssrc = kSenderSsrc;
-  auto rtcp_sender = CreateRtcpSender(config, /*init_timestamps=*/false);
+  auto rtcp_sender =
+      CreateRtcpSender(GetDefaultConfig(), /*init_timestamps=*/false);
   rtcp_sender->SetRTCPStatus(RtcpMode::kReducedSize);
   rtcp_sender->SetSendingStatus(feedback_state(), true);
 
@@ -255,12 +252,8 @@ TEST_F(RtcpSenderTest, DoNotSendSrBeforeRtp) {
 }
 
 TEST_F(RtcpSenderTest, DoNotSendCompundBeforeRtp) {
-  RTCPSender::Configuration config;
-  config.receive_statistics = receive_statistics_.get();
-  config.outgoing_transport = &test_transport_;
-  config.rtcp_report_interval = TimeDelta::Millis(1000);
-  config.local_media_ssrc = kSenderSsrc;
-  auto rtcp_sender = CreateRtcpSender(config, /*init_timestamps=*/false);
+  auto rtcp_sender =
+      CreateRtcpSender(GetDefaultConfig(), /*init_timestamps=*/false);
   rtcp_sender->SetRTCPStatus(RtcpMode::kCompound);
   rtcp_sender->SetSendingStatus(feedback_state(), true);
 
@@ -496,7 +489,7 @@ TEST_F(RtcpSenderTest, RembIncludedInEachCompoundPacketAfterSet) {
 TEST_F(RtcpSenderTest, SendXrWithDlrr) {
   auto rtcp_sender = CreateRtcpSender(GetDefaultConfig());
   rtcp_sender->SetRTCPStatus(RtcpMode::kCompound);
-  RTCPSender::FeedbackState feedback_state = rtp_rtcp_impl_.GetFeedbackState();
+  RTCPSender::FeedbackState feedback_state = rtp_rtcp_impl_->GetFeedbackState();
   rtcp::ReceiveTimeInfo last_xr_rr;
   last_xr_rr.ssrc = 0x11111111;
   last_xr_rr.last_rr = 0x22222222;
@@ -516,7 +509,7 @@ TEST_F(RtcpSenderTest, SendXrWithMultipleDlrrSubBlocks) {
   const size_t kNumReceivers = 2;
   auto rtcp_sender = CreateRtcpSender(GetDefaultConfig());
   rtcp_sender->SetRTCPStatus(RtcpMode::kCompound);
-  RTCPSender::FeedbackState feedback_state = rtp_rtcp_impl_.GetFeedbackState();
+  RTCPSender::FeedbackState feedback_state = rtp_rtcp_impl_->GetFeedbackState();
   for (size_t i = 0; i < kNumReceivers; ++i) {
     rtcp::ReceiveTimeInfo last_xr_rr;
     last_xr_rr.ssrc = i;
@@ -542,7 +535,7 @@ TEST_F(RtcpSenderTest, SendXrWithMultipleDlrrSubBlocks) {
 TEST_F(RtcpSenderTest, SendXrWithRrtr) {
   RTCPSender::Configuration config = GetDefaultConfig();
   config.non_sender_rtt_measurement = true;
-  auto rtcp_sender = CreateRtcpSender(config);
+  auto rtcp_sender = CreateRtcpSender(std::move(config));
   rtcp_sender->SetRTCPStatus(RtcpMode::kCompound);
   rtcp_sender->SetSendingStatus(feedback_state(), false);
   NtpTime ntp = clock_.CurrentNtpTime();
@@ -558,7 +551,7 @@ TEST_F(RtcpSenderTest, SendXrWithRrtr) {
 TEST_F(RtcpSenderTest, SendXrWithRrtrUsingSetter) {
   RTCPSender::Configuration config = GetDefaultConfig();
   config.non_sender_rtt_measurement = false;
-  auto rtcp_sender = CreateRtcpSender(config);
+  auto rtcp_sender = CreateRtcpSender(std::move(config));
   rtcp_sender->SetNonSenderRttMeasurement(true);
   rtcp_sender->SetRTCPStatus(RtcpMode::kCompound);
   rtcp_sender->SetSendingStatus(feedback_state(), false);
@@ -575,7 +568,7 @@ TEST_F(RtcpSenderTest, SendXrWithRrtrUsingSetter) {
 TEST_F(RtcpSenderTest, SendsNoRrtrUsingSetter) {
   RTCPSender::Configuration config = GetDefaultConfig();
   config.non_sender_rtt_measurement = true;
-  auto rtcp_sender = CreateRtcpSender(config);
+  auto rtcp_sender = CreateRtcpSender(std::move(config));
   rtcp_sender->SetNonSenderRttMeasurement(false);
   rtcp_sender->SetRTCPStatus(RtcpMode::kCompound);
   rtcp_sender->SetSendingStatus(feedback_state(), false);
@@ -586,7 +579,7 @@ TEST_F(RtcpSenderTest, SendsNoRrtrUsingSetter) {
 TEST_F(RtcpSenderTest, TestNoXrRrtrSentIfSending) {
   RTCPSender::Configuration config = GetDefaultConfig();
   config.non_sender_rtt_measurement = true;
-  auto rtcp_sender = CreateRtcpSender(config);
+  auto rtcp_sender = CreateRtcpSender(std::move(config));
   rtcp_sender->SetRTCPStatus(RtcpMode::kCompound);
   rtcp_sender->SetSendingStatus(feedback_state(), true);
   EXPECT_EQ(0, rtcp_sender->SendRTCP(feedback_state(), kRtcpReport));
@@ -596,7 +589,7 @@ TEST_F(RtcpSenderTest, TestNoXrRrtrSentIfSending) {
 TEST_F(RtcpSenderTest, TestNoXrRrtrSentIfNotEnabled) {
   RTCPSender::Configuration config = GetDefaultConfig();
   config.non_sender_rtt_measurement = false;
-  auto rtcp_sender = CreateRtcpSender(config);
+  auto rtcp_sender = CreateRtcpSender(std::move(config));
   rtcp_sender->SetRTCPStatus(RtcpMode::kCompound);
   rtcp_sender->SetSendingStatus(feedback_state(), false);
   EXPECT_EQ(0, rtcp_sender->SendRTCP(feedback_state(), kRtcpReport));
@@ -605,12 +598,9 @@ TEST_F(RtcpSenderTest, TestNoXrRrtrSentIfNotEnabled) {
 
 TEST_F(RtcpSenderTest, TestRegisterRtcpPacketTypeObserver) {
   RtcpPacketTypeCounterObserverImpl observer;
-  RTCPSender::Configuration config;
-  config.receive_statistics = receive_statistics_.get();
-  config.outgoing_transport = &test_transport_;
+  RTCPSender::Configuration config = GetDefaultConfig();
   config.rtcp_packet_type_counter_observer = &observer;
-  config.rtcp_report_interval = TimeDelta::Millis(1000);
-  auto rtcp_sender = CreateRtcpSender(config);
+  auto rtcp_sender = CreateRtcpSender(std::move(config));
   rtcp_sender->SetRTCPStatus(RtcpMode::kReducedSize);
   EXPECT_EQ(0, rtcp_sender->SendRTCP(feedback_state(), kRtcpPli));
   EXPECT_EQ(1, parser()->pli()->num_packets());
@@ -679,7 +669,7 @@ TEST_F(RtcpSenderTest, SendsTmmbnIfSetAndEmpty) {
 TEST_F(RtcpSenderTest, ByeMustBeLast) {
   MockTransport mock_transport;
   EXPECT_CALL(mock_transport, SendRtcp(_, _))
-      .WillOnce(Invoke([](ArrayView<const uint8_t> data, ::testing::Unused) {
+      .WillOnce([](ArrayView<const uint8_t> data, ::testing::Unused) {
         const uint8_t* next_packet = data.data();
         const uint8_t* const packet_end = data.data() + data.size();
         rtcp::CommonHeader packet;
@@ -696,15 +686,12 @@ TEST_F(RtcpSenderTest, ByeMustBeLast) {
         }
 
         return true;
-      }));
+      });
 
   // Re-configure rtcp_sender with mock_transport_
-  RTCPSender::Configuration config;
-  config.receive_statistics = receive_statistics_.get();
+  RTCPSender::Configuration config = GetDefaultConfig();
   config.outgoing_transport = &mock_transport;
-  config.rtcp_report_interval = TimeDelta::Millis(1000);
-  config.local_media_ssrc = kSenderSsrc;
-  auto rtcp_sender = CreateRtcpSender(config);
+  auto rtcp_sender = CreateRtcpSender(std::move(config));
 
   rtcp_sender->SetTimestampOffset(kStartRtpTimestamp);
   rtcp_sender->SetLastRtpTime(kRtpTimestamp, clock_.CurrentTime(),

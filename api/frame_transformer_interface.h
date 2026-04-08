@@ -22,6 +22,7 @@
 #include "api/units/time_delta.h"
 #include "api/units/timestamp.h"
 #include "api/video/video_frame_metadata.h"
+#include "rtc_base/checks.h"
 #include "rtc_base/system/rtc_export.h"
 
 namespace webrtc {
@@ -111,11 +112,10 @@ class TransformableFrameInterface {
 class TransformableVideoFrameInterface : public TransformableFrameInterface {
  public:
   RTC_EXPORT explicit TransformableVideoFrameInterface(Passkey passkey);
-  virtual ~TransformableVideoFrameInterface() = default;
+  ~TransformableVideoFrameInterface() override = default;
   virtual bool IsKeyFrame() const = 0;
-
+  virtual std::optional<std::string> Rid() const { return std::nullopt; }
   virtual VideoFrameMetadata Metadata() const = 0;
-
   virtual void SetMetadata(const VideoFrameMetadata&) = 0;
 };
 
@@ -123,7 +123,7 @@ class TransformableVideoFrameInterface : public TransformableFrameInterface {
 class TransformableAudioFrameInterface : public TransformableFrameInterface {
  public:
   RTC_EXPORT explicit TransformableAudioFrameInterface(Passkey passkey);
-  virtual ~TransformableAudioFrameInterface() = default;
+  ~TransformableAudioFrameInterface() override = default;
 
   virtual ArrayView<const uint32_t> GetContributingSources() const = 0;
 

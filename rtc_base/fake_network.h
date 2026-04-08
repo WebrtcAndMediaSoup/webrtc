@@ -74,7 +74,10 @@ class FakeNetworkManager : public NetworkManagerBase {
       std::optional<AdapterType> underlying_vpn_adapter_type = std::nullopt) {
     SocketAddress address(if_name, 0);
     address.SetResolvedIP(iface.ipaddr());
-    ifaces_.push_back({address, type, underlying_vpn_adapter_type});
+    ifaces_.push_back(
+        {.socket_address = address,
+         .adapter_type = type,
+         .underlying_vpn_adapter_type = underlying_vpn_adapter_type});
     DoUpdateNetworks();
   }
 
@@ -100,7 +103,7 @@ class FakeNetworkManager : public NetworkManagerBase {
           SafeTask(safety_flag_, [this] { DoUpdateNetworks(); }));
     } else if (sent_first_update_) {
       network_thread_->PostTask(
-          SafeTask(safety_flag_, [this] { SignalNetworksChanged(); }));
+          SafeTask(safety_flag_, [this] { NotifyNetworksChanged(); }));
     }
   }
 
@@ -109,7 +112,7 @@ class FakeNetworkManager : public NetworkManagerBase {
   using NetworkManagerBase::set_default_local_addresses;
   using NetworkManagerBase::set_enumeration_permission;
 
-  // webrtc::NetworkManager override.
+  // NetworkManager override.
   MdnsResponderInterface* GetMdnsResponder() const override {
     return mdns_responder_.get();
   }
@@ -131,8 +134,7 @@ class FakeNetworkManager : public NetworkManagerBase {
       } else if (it->socket_address.ipaddr().family() == AF_INET6) {
         prefix_length = kFakeIPv6NetworkPrefixLength;
       }
-      IPAddress prefix =
-          webrtc::TruncateIP(it->socket_address.ipaddr(), prefix_length);
+      IPAddress prefix = TruncateIP(it->socket_address.ipaddr(), prefix_length);
       auto net = std::make_unique<Network>(
           it->socket_address.hostname(), it->socket_address.hostname(), prefix,
           prefix_length, it->adapter_type);
@@ -146,7 +148,7 @@ class FakeNetworkManager : public NetworkManagerBase {
     bool changed;
     MergeNetworkList(std::move(networks), &changed);
     if (changed || !sent_first_update_) {
-      SignalNetworksChanged();
+      NotifyNetworksChanged();
       sent_first_update_ = true;
     }
   }
@@ -164,14 +166,5 @@ class FakeNetworkManager : public NetworkManagerBase {
 
 }  //  namespace webrtc
 
-// Re-export symbols from the webrtc namespace for backwards compatibility.
-// TODO(bugs.webrtc.org/4222596): Remove once all references are updated.
-#ifdef WEBRTC_ALLOW_DEPRECATED_NAMESPACES
-namespace rtc {
-using ::webrtc::FakeNetworkManager;
-using ::webrtc::kFakeIPv4NetworkPrefixLength;
-using ::webrtc::kFakeIPv6NetworkPrefixLength;
-}  // namespace rtc
-#endif  // WEBRTC_ALLOW_DEPRECATED_NAMESPACES
 
 #endif  // RTC_BASE_FAKE_NETWORK_H_

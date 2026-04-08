@@ -18,25 +18,23 @@
 
 #include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
+#include "api/create_modular_peer_connection_factory.h"
 #include "api/jsep.h"
-#include "api/jsep_session_description.h"
 #include "api/peer_connection_interface.h"
 #include "api/rtc_error.h"
 #include "api/scoped_refptr.h"
 #include "api/test/mock_async_dns_resolver.h"
 #include "api/test/rtc_error_matchers.h"
 #include "api/units/time_delta.h"
+#include "api/webrtc_sdp.h"
 #include "pc/peer_connection.h"
 #include "pc/peer_connection_wrapper.h"
-#include "pc/sdp_utils.h"
 #include "pc/test/enable_fake_media.h"
 #include "pc/test/mock_peer_connection_observers.h"
 #include "pc/usage_pattern.h"
-#include "pc/webrtc_sdp.h"
 #include "rtc_base/checks.h"
 #include "rtc_base/fake_mdns_responder.h"
 #include "rtc_base/fake_network.h"
-#include "rtc_base/gunit.h"
 #include "rtc_base/ip_address.h"
 #include "rtc_base/network.h"
 #include "rtc_base/socket_address.h"
@@ -48,10 +46,16 @@
 #include "test/wait_until.h"
 
 namespace webrtc {
-
 namespace {
 
-static constexpr const char kBasicRemoteDescription[] = R"(v=0
+using ::testing::NiceMock;
+using RTCConfiguration = PeerConnectionInterface::RTCConfiguration;
+using RTCOfferAnswerOptions = PeerConnectionInterface::RTCOfferAnswerOptions;
+
+class PeerConnectionWrapperForUsageHistogramTest;
+typedef PeerConnectionWrapperForUsageHistogramTest* RawWrapperPtr;
+
+constexpr const char kBasicRemoteDescription[] = R"(v=0
 o=- 0 0 IN IP4 127.0.0.1
 s=-
 t=0 0
@@ -68,16 +72,12 @@ a=rtcp-mux
 a=rtpmap:101 fake_audio_codec/8000
 )";
 
-using RTCConfiguration = PeerConnectionInterface::RTCConfiguration;
-using RTCOfferAnswerOptions = PeerConnectionInterface::RTCOfferAnswerOptions;
-using ::testing::NiceMock;
-
-static const char kUsagePatternMetric[] = "WebRTC.PeerConnection.UsagePattern";
-static constexpr TimeDelta kDefaultTimeout = TimeDelta::Millis(10000);
-static const SocketAddress kLocalAddrs[2] = {SocketAddress("1.1.1.1", 0),
-                                             SocketAddress("2.2.2.2", 0)};
-static const SocketAddress kPrivateLocalAddress("10.1.1.1", 0);
-static const SocketAddress kPrivateIpv6LocalAddress("fd12:3456:789a:1::1", 0);
+constexpr char kUsagePatternMetric[] = "WebRTC.PeerConnection.UsagePattern";
+constexpr TimeDelta kDefaultTimeout = TimeDelta::Millis(10000);
+const SocketAddress kLocalAddrs[2] = {SocketAddress("1.1.1.1", 0),
+                                      SocketAddress("2.2.2.2", 0)};
+const SocketAddress kPrivateLocalAddress("10.1.1.1", 0);
+const SocketAddress kPrivateIpv6LocalAddress("fd12:3456:789a:1::1", 0);
 
 int MakeUsageFingerprint(std::set<UsageEvent> events) {
   int signature = 0;
@@ -86,10 +86,6 @@ int MakeUsageFingerprint(std::set<UsageEvent> events) {
   }
   return signature;
 }
-
-class PeerConnectionWrapperForUsageHistogramTest;
-
-typedef PeerConnectionWrapperForUsageHistogramTest* RawWrapperPtr;
 
 class ObserverForUsageHistogramTest : public MockPeerConnectionObserver {
  public:
@@ -179,22 +175,27 @@ class PeerConnectionWrapperForUsageHistogramTest
       return false;
     }
     // Wait until the gathering completes before we signal the candidate.
-    WAIT(observer()->ice_gathering_complete_, kDefaultTimeout.ms());
-    WAIT(callee->observer()->ice_gathering_complete_, kDefaultTimeout.ms());
+    EXPECT_TRUE(WaitUntil([&] { return observer()->ice_gathering_complete_; },
+                          {.timeout = kDefaultTimeout}));
+    EXPECT_TRUE(
+        WaitUntil([&] { return callee->observer()->ice_gathering_complete_; },
+                  {.timeout = kDefaultTimeout}));
     AddBufferedIceCandidates();
     callee->AddBufferedIceCandidates();
-    WAIT(IsConnected(), kDefaultTimeout.ms());
-    WAIT(callee->IsConnected(), kDefaultTimeout.ms());
+    EXPECT_TRUE(
+        WaitUntil([&] { return IsConnected(); }, {.timeout = kDefaultTimeout}));
+    EXPECT_TRUE(WaitUntil([&] { return callee->IsConnected(); },
+                          {.timeout = kDefaultTimeout}));
     return IsConnected() && callee->IsConnected();
   }
 
   bool GenerateOfferAndCollectCandidates() {
-    auto offer = CreateOffer(RTCOfferAnswerOptions());
+    std::unique_ptr<SessionDescriptionInterface> offer =
+        CreateOffer(RTCOfferAnswerOptions());
     if (!offer) {
       return false;
     }
-    bool set_local_offer =
-        SetLocalDescription(CloneSessionDescription(offer.get()));
+    bool set_local_offer = SetLocalDescription(offer->Clone());
     EXPECT_TRUE(set_local_offer);
     if (!set_local_offer) {
       return false;
@@ -604,17 +605,17 @@ TEST_F(PeerConnectionUsageHistogramTest, FingerprintWithPrivateIpv6Callee) {
       1, metrics::NumEvents(kUsagePatternMetric, expected_fingerprint_callee));
 }
 
-static struct IPAddressTypeTestConfig {
+struct IPAddressTypeTestConfig {
   absl::string_view address;
   IPAddressType address_type;
 } const kAllCandidateIPAddressTypeTestConfigs[] = {
-    {"127.0.0.1", IPAddressType::kLoopback},
-    {"::1", IPAddressType::kLoopback},
-    {"localhost", IPAddressType::kLoopback},
-    {"10.0.0.3", IPAddressType::kPrivate},
-    {"FE80::3", IPAddressType::kPrivate},
-    {"1.1.1.1", IPAddressType::kPublic},
-    {"2001:4860:4860::8888", IPAddressType::kPublic},
+    {.address = "127.0.0.1", .address_type = IPAddressType::kLoopback},
+    {.address = "::1", .address_type = IPAddressType::kLoopback},
+    {.address = "localhost", .address_type = IPAddressType::kLoopback},
+    {.address = "10.0.0.3", .address_type = IPAddressType::kPrivate},
+    {.address = "FE80::3", .address_type = IPAddressType::kPrivate},
+    {.address = "1.1.1.1", .address_type = IPAddressType::kPublic},
+    {.address = "2001:4860:4860::8888", .address_type = IPAddressType::kPublic},
 };
 
 // Used by the test framework to print the param value for parameterized tests.
@@ -692,14 +693,13 @@ TEST_F(PeerConnectionUsageHistogramTest,
   ASSERT_TRUE(cur_offer);
   std::string sdp_with_candidates_str;
   cur_offer->ToString(&sdp_with_candidates_str);
-  auto offer = std::make_unique<JsepSessionDescription>(SdpType::kOffer);
-  ASSERT_TRUE(SdpDeserialize(sdp_with_candidates_str, offer.get(),
-                             nullptr /* error */));
+  std::unique_ptr<SessionDescriptionInterface> offer =
+      SdpDeserialize(SdpType::kOffer, sdp_with_candidates_str);
   ASSERT_TRUE(callee->SetRemoteDescription(std::move(offer)));
 
   // By default, the Answer created does not contain ICE candidates.
-  auto answer = callee->CreateAnswer();
-  callee->SetLocalDescription(CloneSessionDescription(answer.get()));
+  std::unique_ptr<SessionDescriptionInterface> answer = callee->CreateAnswer();
+  callee->SetLocalDescription(answer->Clone());
   caller->SetRemoteDescription(std::move(answer));
   EXPECT_THAT(
       WaitUntil([&] { return caller->IsConnected(); }, ::testing::IsTrue()),
@@ -811,5 +811,4 @@ TEST_F(PeerConnectionUsageHistogramTest,
 #endif
 
 }  // namespace
-
 }  // namespace webrtc

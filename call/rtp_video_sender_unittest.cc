@@ -85,19 +85,19 @@ using ::testing::NotNull;
 using ::testing::SaveArg;
 using ::testing::SizeIs;
 
-const int8_t kPayloadType = 96;
-const int8_t kPayloadType2 = 98;
-const uint32_t kSsrc1 = 12345;
-const uint32_t kSsrc2 = 23456;
-const uint32_t kRtxSsrc1 = 34567;
-const uint32_t kRtxSsrc2 = 45678;
-const int16_t kInitialPictureId1 = 222;
-const int16_t kInitialPictureId2 = 44;
-const int16_t kInitialTl0PicIdx1 = 99;
-const int16_t kInitialTl0PicIdx2 = 199;
-const int64_t kRetransmitWindowSizeMs = 500;
-const int kTransportsSequenceExtensionId = 7;
-const int kDependencyDescriptorExtensionId = 8;
+constexpr int8_t kPayloadType = 96;
+constexpr int8_t kPayloadType2 = 98;
+constexpr uint32_t kSsrc1 = 12345;
+constexpr uint32_t kSsrc2 = 23456;
+constexpr uint32_t kRtxSsrc1 = 34567;
+constexpr uint32_t kRtxSsrc2 = 45678;
+constexpr int16_t kInitialPictureId1 = 222;
+constexpr int16_t kInitialPictureId2 = 44;
+constexpr int16_t kInitialTl0PicIdx1 = 99;
+constexpr int16_t kInitialTl0PicIdx2 = 199;
+constexpr int64_t kRetransmitWindowSizeMs = 500;
+constexpr int kTransportsSequenceExtensionId = 7;
+constexpr int kDependencyDescriptorExtensionId = 8;
 
 class MockRtcpIntraFrameObserver : public RtcpIntraFrameObserver {
  public:
@@ -292,7 +292,7 @@ TEST(RtpVideoSenderTest, SendOnOneModule) {
   EncodedImage encoded_image;
   encoded_image.SetRtpTimestamp(1);
   encoded_image.capture_time_ms_ = 2;
-  encoded_image._frameType = VideoFrameType::kVideoFrameKey;
+  encoded_image.set_frame_type(VideoFrameType::kVideoFrameKey);
   encoded_image.SetEncodedData(EncodedImageBuffer::Create(&kPayload, 1));
 
   RtpVideoSenderTestFixture test({kSsrc1}, {kRtxSsrc1}, kPayloadType, {});
@@ -317,7 +317,7 @@ TEST(RtpVideoSenderTest, OnEncodedImageReturnOkWhenSendingTrue) {
   EncodedImage encoded_image_1;
   encoded_image_1.SetRtpTimestamp(1);
   encoded_image_1.capture_time_ms_ = 2;
-  encoded_image_1._frameType = VideoFrameType::kVideoFrameKey;
+  encoded_image_1.set_frame_type(VideoFrameType::kVideoFrameKey);
   encoded_image_1.SetEncodedData(EncodedImageBuffer::Create(&kPayload, 1));
 
   RtpVideoSenderTestFixture test({kSsrc1, kSsrc2}, {kRtxSsrc1, kRtxSsrc2},
@@ -341,7 +341,7 @@ TEST(RtpVideoSenderTest, OnEncodedImageReturnErrorCodeWhenSendingFalse) {
   EncodedImage encoded_image_1;
   encoded_image_1.SetRtpTimestamp(1);
   encoded_image_1.capture_time_ms_ = 2;
-  encoded_image_1._frameType = VideoFrameType::kVideoFrameKey;
+  encoded_image_1.set_frame_type(VideoFrameType::kVideoFrameKey);
   encoded_image_1.SetEncodedData(EncodedImageBuffer::Create(&kPayload, 1));
 
   EncodedImage encoded_image_2(encoded_image_1);
@@ -369,7 +369,7 @@ TEST(RtpVideoSenderTest,
   EncodedImage encoded_image_1;
   encoded_image_1.SetRtpTimestamp(1);
   encoded_image_1.capture_time_ms_ = 2;
-  encoded_image_1._frameType = VideoFrameType::kVideoFrameKey;
+  encoded_image_1.set_frame_type(VideoFrameType::kVideoFrameKey);
   encoded_image_1.SetEncodedData(EncodedImageBuffer::Create(&kPayload, 1));
   EncodedImage encoded_image_2(encoded_image_1);
   encoded_image_2.SetSimulcastIndex(1);
@@ -455,10 +455,10 @@ TEST(RtpVideoSenderTest, FrameCountCallbacks) {
   EncodedImage encoded_image;
   encoded_image.SetRtpTimestamp(1);
   encoded_image.capture_time_ms_ = 2;
-  encoded_image._frameType = VideoFrameType::kVideoFrameKey;
+  encoded_image.set_frame_type(VideoFrameType::kVideoFrameKey);
   encoded_image.SetEncodedData(EncodedImageBuffer::Create(&kPayload, 1));
 
-  encoded_image._frameType = VideoFrameType::kVideoFrameKey;
+  encoded_image.set_frame_type(VideoFrameType::kVideoFrameKey);
 
   // No callbacks when not active.
   EXPECT_CALL(callback, FrameCountUpdated).Times(0);
@@ -479,7 +479,7 @@ TEST(RtpVideoSenderTest, FrameCountCallbacks) {
 
   ::testing::Mock::VerifyAndClearExpectations(&callback);
 
-  encoded_image._frameType = VideoFrameType::kVideoFrameDelta;
+  encoded_image.set_frame_type(VideoFrameType::kVideoFrameDelta);
   EXPECT_CALL(callback, FrameCountUpdated(_, kSsrc1))
       .WillOnce(SaveArg<0>(&frame_counts));
   EXPECT_EQ(EncodedImageCallback::Result::OK,
@@ -501,7 +501,7 @@ TEST(RtpVideoSenderTest, DoesNotRetrasmitAckedPackets) {
   EncodedImage encoded_image;
   encoded_image.SetRtpTimestamp(1);
   encoded_image.capture_time_ms_ = 2;
-  encoded_image._frameType = VideoFrameType::kVideoFrameKey;
+  encoded_image.set_frame_type(VideoFrameType::kVideoFrameKey);
   encoded_image.SetEncodedData(EncodedImageBuffer::Create(&kPayload, 1));
 
   // Send two tiny images, mapping to two RTP packets. Capture sequence numbers.
@@ -548,7 +548,7 @@ TEST(RtpVideoSenderTest, DoesNotRetrasmitAckedPackets) {
             ByteReader<uint16_t>::ReadBigEndian(payload.data()));
         return true;
       });
-  test.router()->DeliverRtcp(nack_buffer.data(), nack_buffer.size());
+  test.router()->DeliverRtcp(nack_buffer);
   test.AdvanceTime(TimeDelta::Millis(33));
 
   // Verify that both packets were retransmitted.
@@ -589,7 +589,7 @@ TEST(RtpVideoSenderTest, DoesNotRetrasmitAckedPackets) {
                   ByteReader<uint16_t>::ReadBigEndian(payload.data()));
         return true;
       });
-  test.router()->DeliverRtcp(nack_buffer.data(), nack_buffer.size());
+  test.router()->DeliverRtcp(nack_buffer);
   test.AdvanceTime(TimeDelta::Millis(33));
 }
 
@@ -666,7 +666,7 @@ TEST(RtpVideoSenderTest, EarlyRetransmits) {
   EncodedImage encoded_image;
   encoded_image.SetRtpTimestamp(1);
   encoded_image.capture_time_ms_ = 2;
-  encoded_image._frameType = VideoFrameType::kVideoFrameKey;
+  encoded_image.set_frame_type(VideoFrameType::kVideoFrameKey);
   encoded_image.SetEncodedData(
       EncodedImageBuffer::Create(kPayload, sizeof(kPayload)));
   encoded_image.SetSimulcastIndex(0);
@@ -785,7 +785,7 @@ TEST(RtpVideoSenderTest, SupportsDependencyDescriptor) {
 
   // Send two tiny images, mapping to single RTP packets.
   // Send in key frame.
-  encoded_image._frameType = VideoFrameType::kVideoFrameKey;
+  encoded_image.set_frame_type(VideoFrameType::kVideoFrameKey);
   codec_specific.generic_frame_info =
       GenericFrameInfo::Builder().T(0).Dtis("S").Build();
   codec_specific.generic_frame_info->encoder_buffers = {{0, false, true}};
@@ -797,7 +797,7 @@ TEST(RtpVideoSenderTest, SupportsDependencyDescriptor) {
       sent_packets.back().HasExtension<RtpDependencyDescriptorExtension>());
 
   // Send in delta frame.
-  encoded_image._frameType = VideoFrameType::kVideoFrameDelta;
+  encoded_image.set_frame_type(VideoFrameType::kVideoFrameDelta);
   codec_specific.template_structure = std::nullopt;
   codec_specific.generic_frame_info =
       GenericFrameInfo::Builder().T(1).Dtis("D").Build();
@@ -845,7 +845,7 @@ TEST(RtpVideoSenderTest, SimulcastIndependentFrameIds) {
   };
   codec_specific.generic_frame_info =
       GenericFrameInfo::Builder().T(0).Dtis("S").Build();
-  encoded_image._frameType = VideoFrameType::kVideoFrameKey;
+  encoded_image.set_frame_type(VideoFrameType::kVideoFrameKey);
   codec_specific.generic_frame_info->encoder_buffers = {{0, false, true}};
 
   encoded_image.SetSimulcastIndex(0);
@@ -904,7 +904,7 @@ TEST(RtpVideoSenderTest,
   };
   codec_specific.generic_frame_info =
       GenericFrameInfo::Builder().T(0).Dtis("S").Build();
-  encoded_image._frameType = VideoFrameType::kVideoFrameKey;
+  encoded_image.set_frame_type(VideoFrameType::kVideoFrameKey);
   codec_specific.generic_frame_info->encoder_buffers = {{0, false, true}};
 
   encoded_image.SetSimulcastIndex(0);
@@ -988,8 +988,8 @@ TEST(RtpVideoSenderTest, MixedCodecSimulcastPayloadType) {
             EXPECT_TRUE(rtp_packet.Parse(packet));
             return true;
           });
-  test.router()->DeliverRtcp(nack_buffer1.data(), nack_buffer1.size());
-  test.router()->DeliverRtcp(nack_buffer2.data(), nack_buffer2.size());
+  test.router()->DeliverRtcp(nack_buffer1);
+  test.router()->DeliverRtcp(nack_buffer2);
 
   test.AdvanceTime(TimeDelta::Millis(33));
 
@@ -1016,7 +1016,7 @@ TEST(RtpVideoSenderTest,
   test.SetSending(true);
 
   EncodedImage key_frame_image;
-  key_frame_image._frameType = VideoFrameType::kVideoFrameKey;
+  key_frame_image.set_frame_type(VideoFrameType::kVideoFrameKey);
   key_frame_image.SetEncodedData(
       EncodedImageBuffer::Create(kPayload, sizeof(kPayload)));
   CodecSpecificInfo key_frame_info;
@@ -1026,7 +1026,7 @@ TEST(RtpVideoSenderTest,
       EncodedImageCallback::Result::OK);
 
   EncodedImage delta_image;
-  delta_image._frameType = VideoFrameType::kVideoFrameDelta;
+  delta_image.set_frame_type(VideoFrameType::kVideoFrameDelta);
   delta_image.SetEncodedData(
       EncodedImageBuffer::Create(kPayload, sizeof(kPayload)));
   CodecSpecificInfo delta_info;
@@ -1065,7 +1065,7 @@ TEST(RtpVideoSenderTest, SupportsDependencyDescriptorForVp9) {
   EncodedImage encoded_image;
   encoded_image.SetRtpTimestamp(1);
   encoded_image.capture_time_ms_ = 2;
-  encoded_image._frameType = VideoFrameType::kVideoFrameKey;
+  encoded_image.set_frame_type(VideoFrameType::kVideoFrameKey);
   encoded_image.SetEncodedData(
       EncodedImageBuffer::Create(kPayload, sizeof(kPayload)));
 
@@ -1121,7 +1121,7 @@ TEST(RtpVideoSenderTest,
   EncodedImage encoded_image;
   encoded_image.SetRtpTimestamp(1);
   encoded_image.capture_time_ms_ = 2;
-  encoded_image._frameType = VideoFrameType::kVideoFrameKey;
+  encoded_image.set_frame_type(VideoFrameType::kVideoFrameKey);
   encoded_image._encodedWidth = 320;
   encoded_image._encodedHeight = 180;
   encoded_image.SetEncodedData(
@@ -1140,7 +1140,7 @@ TEST(RtpVideoSenderTest,
             EncodedImageCallback::Result::OK);
 
   // Send in 2nd picture.
-  encoded_image._frameType = VideoFrameType::kVideoFrameDelta;
+  encoded_image.set_frame_type(VideoFrameType::kVideoFrameDelta);
   encoded_image.SetRtpTimestamp(3000);
   codec_specific.codecSpecific.VP9.inter_pic_predicted = true;
   codec_specific.codecSpecific.VP9.num_ref_pics = 1;
@@ -1176,7 +1176,7 @@ TEST(RtpVideoSenderTest,
   EncodedImage encoded_image;
   encoded_image.SetRtpTimestamp(1);
   encoded_image.capture_time_ms_ = 2;
-  encoded_image._frameType = VideoFrameType::kVideoFrameKey;
+  encoded_image.set_frame_type(VideoFrameType::kVideoFrameKey);
   encoded_image._encodedWidth = 320;
   encoded_image._encodedHeight = 180;
   encoded_image.SetEncodedData(
@@ -1191,7 +1191,7 @@ TEST(RtpVideoSenderTest,
             EncodedImageCallback::Result::OK);
 
   // Send in 2nd picture.
-  encoded_image._frameType = VideoFrameType::kVideoFrameDelta;
+  encoded_image.set_frame_type(VideoFrameType::kVideoFrameDelta);
   encoded_image.SetRtpTimestamp(3000);
   EXPECT_EQ(test.router()->OnEncodedImage(encoded_image, &codec_specific).error,
             EncodedImageCallback::Result::OK);
@@ -1233,7 +1233,7 @@ TEST(RtpVideoSenderTest, GenerateDependecyDescriptorForGenericCodecs) {
   EncodedImage encoded_image;
   encoded_image.SetRtpTimestamp(1);
   encoded_image.capture_time_ms_ = 2;
-  encoded_image._frameType = VideoFrameType::kVideoFrameKey;
+  encoded_image.set_frame_type(VideoFrameType::kVideoFrameKey);
   encoded_image._encodedWidth = 320;
   encoded_image._encodedHeight = 180;
   encoded_image.SetEncodedData(
@@ -1248,7 +1248,7 @@ TEST(RtpVideoSenderTest, GenerateDependecyDescriptorForGenericCodecs) {
             EncodedImageCallback::Result::OK);
 
   // Send in 2nd picture.
-  encoded_image._frameType = VideoFrameType::kVideoFrameDelta;
+  encoded_image.set_frame_type(VideoFrameType::kVideoFrameDelta);
   encoded_image.SetRtpTimestamp(3000);
   EXPECT_EQ(test.router()->OnEncodedImage(encoded_image, &codec_specific).error,
             EncodedImageCallback::Result::OK);
@@ -1294,7 +1294,7 @@ TEST(RtpVideoSenderTest, SupportsStoppingUsingDependencyDescriptor) {
 
   // Send two tiny images, mapping to single RTP packets.
   // Send in a key frame.
-  encoded_image._frameType = VideoFrameType::kVideoFrameKey;
+  encoded_image.set_frame_type(VideoFrameType::kVideoFrameKey);
   codec_specific.generic_frame_info =
       GenericFrameInfo::Builder().T(0).Dtis("S").Build();
   codec_specific.generic_frame_info->encoder_buffers = {{0, false, true}};
@@ -1306,7 +1306,7 @@ TEST(RtpVideoSenderTest, SupportsStoppingUsingDependencyDescriptor) {
       sent_packets.back().HasExtension<RtpDependencyDescriptorExtension>());
 
   // Send in a new key frame without the support for the dependency descriptor.
-  encoded_image._frameType = VideoFrameType::kVideoFrameKey;
+  encoded_image.set_frame_type(VideoFrameType::kVideoFrameKey);
   codec_specific.template_structure = std::nullopt;
   EXPECT_EQ(test.router()->OnEncodedImage(encoded_image, &codec_specific).error,
             EncodedImageCallback::Result::OK);
@@ -1398,11 +1398,11 @@ TEST(RtpVideoSenderTest, ClearsPendingPacketsOnInactivation) {
   EncodedImage encoded_image;
   encoded_image.SetRtpTimestamp(1);
   encoded_image.capture_time_ms_ = 2;
-  encoded_image._frameType = VideoFrameType::kVideoFrameKey;
+  encoded_image.set_frame_type(VideoFrameType::kVideoFrameKey);
   encoded_image.SetEncodedData(
       EncodedImageBuffer::Create(kPayload, sizeof(kPayload)));
   EXPECT_EQ(test.router()
-                ->OnEncodedImage(encoded_image, /*codec_specific=*/nullptr)
+                ->OnEncodedImage(encoded_image, /*codec_specific_info=*/nullptr)
                 .error,
             EncodedImageCallback::Result::OK);
 
@@ -1438,7 +1438,7 @@ TEST(RtpVideoSenderTest, ClearsPendingPacketsOnInactivation) {
   encoded_image.SetRtpTimestamp(3);
   encoded_image.capture_time_ms_ = 4;
   EXPECT_EQ(test.router()
-                ->OnEncodedImage(encoded_image, /*codec_specific=*/nullptr)
+                ->OnEncodedImage(encoded_image, /*codec_specific_info=*/nullptr)
                 .error,
             EncodedImageCallback::Result::OK);
   test.AdvanceTime(TimeDelta::Millis(33));
@@ -1476,11 +1476,11 @@ TEST(RtpVideoSenderTest,
   encoded_image.SetSimulcastIndex(0);
   encoded_image.SetRtpTimestamp(1);
   encoded_image.capture_time_ms_ = 2;
-  encoded_image._frameType = VideoFrameType::kVideoFrameKey;
+  encoded_image.set_frame_type(VideoFrameType::kVideoFrameKey);
   encoded_image.SetEncodedData(
       EncodedImageBuffer::Create(kImage, std::size(kImage)));
   EXPECT_EQ(test.router()
-                ->OnEncodedImage(encoded_image, /*codec_specific=*/nullptr)
+                ->OnEncodedImage(encoded_image, /*codec_specific_info=*/nullptr)
                 .error,
             EncodedImageCallback::Result::OK);
 
@@ -1519,7 +1519,7 @@ TEST(RtpVideoSenderTest,
   encoded_image.SetRtpTimestamp(3);
   encoded_image.capture_time_ms_ = 4;
   EXPECT_EQ(test.router()
-                ->OnEncodedImage(encoded_image, /*codec_specific=*/nullptr)
+                ->OnEncodedImage(encoded_image, /*codec_specific_info=*/nullptr)
                 .error,
             EncodedImageCallback::Result::OK);
   test.AdvanceTime(TimeDelta::Millis(33));
@@ -1541,7 +1541,7 @@ TEST(RtpVideoSenderTest, RetransmitsBaseLayerOnly) {
   EncodedImage encoded_image;
   encoded_image.SetRtpTimestamp(1);
   encoded_image.capture_time_ms_ = 2;
-  encoded_image._frameType = VideoFrameType::kVideoFrameKey;
+  encoded_image.set_frame_type(VideoFrameType::kVideoFrameKey);
   encoded_image.SetEncodedData(EncodedImageBuffer::Create(&kPayload, 1));
 
   // Send two tiny images, mapping to two RTP packets. Capture sequence numbers.
@@ -1567,7 +1567,7 @@ TEST(RtpVideoSenderTest, RetransmitsBaseLayerOnly) {
       test.router()->OnEncodedImage(encoded_image, &key_codec_info).error);
   encoded_image.SetRtpTimestamp(2);
   encoded_image.capture_time_ms_ = 3;
-  encoded_image._frameType = VideoFrameType::kVideoFrameDelta;
+  encoded_image.set_frame_type(VideoFrameType::kVideoFrameDelta);
   CodecSpecificInfo delta_codec_info;
   delta_codec_info.codecType = kVideoCodecVP8;
   delta_codec_info.codecSpecific.VP8.temporalIdx = 1;
@@ -1598,7 +1598,7 @@ TEST(RtpVideoSenderTest, RetransmitsBaseLayerOnly) {
             ByteReader<uint16_t>::ReadBigEndian(payload.data()));
         return true;
       });
-  test.router()->DeliverRtcp(nack_buffer.data(), nack_buffer.size());
+  test.router()->DeliverRtcp(nack_buffer);
   test.AdvanceTime(TimeDelta::Millis(33));
 
   // Verify that only base layer packet was retransmitted.

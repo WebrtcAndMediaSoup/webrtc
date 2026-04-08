@@ -36,22 +36,21 @@ using ::testing::UnorderedElementsAre;
 using SkippedStream = AnyForwardTsnChunk::SkippedStream;
 
 // The default maximum size of the Reassembly Queue.
-static constexpr size_t kBufferSize = 10000;
+constexpr size_t kBufferSize = 10000;
 
-static constexpr StreamID kStreamID(1);
-static constexpr SSN kSSN(0);
-static constexpr MID kMID(0);
-static constexpr FSN kFSN(0);
-static constexpr PPID kPPID(53);
+constexpr StreamID kStreamID(1);
+constexpr SSN kSSN(0);
+constexpr MID kMID(0);
+constexpr FSN kFSN(0);
+constexpr PPID kPPID(53);
 
-static constexpr std::array<uint8_t, 4> kShortPayload = {1, 2, 3, 4};
-static constexpr std::array<uint8_t, 4> kMessage2Payload = {5, 6, 7, 8};
-static constexpr std::array<uint8_t, 6> kSixBytePayload = {1, 2, 3, 4, 5, 6};
-static constexpr std::array<uint8_t, 8> kMediumPayload1 = {1, 2, 3, 4,
-                                                           5, 6, 7, 8};
-static constexpr std::array<uint8_t, 8> kMediumPayload2 = {9,  10, 11, 12,
-                                                           13, 14, 15, 16};
-static constexpr std::array<uint8_t, 16> kLongPayload = {
+constexpr std::array<uint8_t, 4> kShortPayload = {1, 2, 3, 4};
+constexpr std::array<uint8_t, 4> kMessage2Payload = {5, 6, 7, 8};
+constexpr std::array<uint8_t, 6> kSixBytePayload = {1, 2, 3, 4, 5, 6};
+constexpr std::array<uint8_t, 8> kMediumPayload1 = {1, 2, 3, 4, 5, 6, 7, 8};
+constexpr std::array<uint8_t, 8> kMediumPayload2 = {9,  10, 11, 12,
+                                                    13, 14, 15, 16};
+constexpr std::array<uint8_t, 16> kLongPayload = {
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
 
 MATCHER_P3(SctpMessageIs, stream_id, ppid, expected_payload, "") {
@@ -109,7 +108,7 @@ TEST_F(ReassemblyQueueTest, LargeUnorderedChunkAllPermutations) {
     ReassemblyQueue reasm("log: ", kBufferSize);
 
     for (size_t i = 0; i < tsns.size(); i++) {
-      auto span = payload.subview((tsns[i] - 10) * 4, 4);
+      auto span = payload.subspan((tsns[i] - 10) * 4, 4);
       Data::IsBeginning is_beginning(tsns[i] == 10);
       Data::IsEnd is_end(tsns[i] == 13);
 
@@ -143,7 +142,7 @@ TEST_F(ReassemblyQueueTest, ManySmallOrderedMessages) {
   do {
     ReassemblyQueue reasm("log: ", kBufferSize);
     for (size_t i = 0; i < tsns.size(); i++) {
-      auto span = payload.subview((tsns[i] - 10) * 4, 4);
+      auto span = payload.subspan((tsns[i] - 10) * 4, 4);
       Data::IsBeginning is_beginning(true);
       Data::IsEnd is_end(true);
 
@@ -155,10 +154,10 @@ TEST_F(ReassemblyQueueTest, ManySmallOrderedMessages) {
     }
     EXPECT_THAT(
         FlushMessages(reasm),
-        ElementsAre(SctpMessageIs(kStreamID, kPPID, payload.subview(0, 4)),
-                    SctpMessageIs(kStreamID, kPPID, payload.subview(4, 4)),
-                    SctpMessageIs(kStreamID, kPPID, payload.subview(8, 4)),
-                    SctpMessageIs(kStreamID, kPPID, payload.subview(12, 4))));
+        ElementsAre(SctpMessageIs(kStreamID, kPPID, payload.subspan(0, 4)),
+                    SctpMessageIs(kStreamID, kPPID, payload.subspan(4, 4)),
+                    SctpMessageIs(kStreamID, kPPID, payload.subspan(8, 4)),
+                    SctpMessageIs(kStreamID, kPPID, payload.subspan(12, 4))));
   } while (std::next_permutation(std::begin(tsns), std::end(tsns)));
 }
 
@@ -354,7 +353,7 @@ TEST_F(ReassemblyQueueTest, UnorderedInterleavedMessagesAllPermutations) {
     ReassemblyQueue reasm("log: ", kBufferSize,
                           /*use_message_interleaving=*/true);
     for (int i : indexes) {
-      auto span = payload.subview(*fsns[i] * 2, 2);
+      auto span = payload.subspan(*fsns[i] * 2, 2);
       Data::IsBeginning is_beginning(fsns[i] == FSN(0));
       Data::IsEnd is_end(fsns[i] == FSN(2));
       reasm.Add(tsns[i], Data(stream_ids[i], SSN(0), MID(0), fsns[i], kPPID,
